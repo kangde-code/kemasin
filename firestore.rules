@@ -465,7 +465,7 @@ service cloud.firestore {
           'origin', 'cultivationProcess', 'utilization', 'harvestCycleDays',
           'germinationDays', 'transplantDays', 'nutritionNeeds', 'updatedAt'
         ]);
-      allow delete: if isPembina() && isValidId(plantId);
+      allow delete: if (isAdmin() || isPembina()) && isValidId(plantId);
     }
 
     // Daily Journals (Siswa creates & edits own group's unparafed journals; Pembina verifies/parafs & deletes; Admin excluded)

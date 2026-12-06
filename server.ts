@@ -58,6 +58,7 @@ const ACCOUNTS_FILE = path.join(DATA_DIR, 'rbac-accounts.json');
 const AUDIT_LOG_FILE = path.join(DATA_DIR, 'audit-logs.json');
 const SUPERVISOR_NOTES_FILE = path.join(DATA_DIR, 'supervisor-notes.json');
 const STUDENT_GROUPS_FILE = path.join(DATA_DIR, 'student-groups.json');
+const DELETED_PLANTS_FILE = path.join(DATA_DIR, 'deleted-plants.json');
 
 interface RbacStore {
   userRoles: Record<string, UserRoleRecord>;
@@ -236,6 +237,7 @@ function loadStudentGroupsMap(): Record<string, string> {
 let auditLogsStore: AuditLogEntry[] = loadJsonArrayFile<AuditLogEntry>(AUDIT_LOG_FILE);
 let supervisorNotesStore: SupervisorNote[] = loadJsonArrayFile<SupervisorNote>(SUPERVISOR_NOTES_FILE);
 let studentGroupsMap: Record<string, string> = loadStudentGroupsMap();
+let deletedPlantIdsStore: string[] = loadJsonArrayFile<string>(DELETED_PLANTS_FILE);
 
 function appendAuditLog(entry: {
   actorUid: string;
@@ -666,10 +668,20 @@ function loadDatabase(): GardenState {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as GardenState;
       if (parsed && Array.isArray(parsed.plants) && Array.isArray(parsed.journals)) {
-        const sanitized = stripDummyRecords({
-          ...parsed,
-          picketSchedule: structuredClone(INITIAL_GARDEN_STATE.picketSchedule),
-        });
+        const sanitized = stripDummyRecords(
+          {
+            ...parsed,
+            picketSchedule: structuredClone(INITIAL_GARDEN_STATE.picketSchedule),
+          },
+          {
+            plants: deletedPlantIdsStore,
+            journals: [],
+            harvests: [],
+            finances: [],
+            photos: [],
+            weeklyReports: [],
+          },
+        );
         return sanitized;
       }
     }
@@ -735,6 +747,13 @@ function validateMutationForCaller(
 ): {allowed: boolean; reason?: string} {
   const baseCheck = canApplyServerMutation(caller.role, mutation.action, mutation.payload);
   if (!baseCheck.allowed) return baseCheck;
+
+  if (mutation.action === 'DELETE_PLANT') {
+    const payload = mutation.payload as {id?: string} | undefined;
+    if (!payload?.id || typeof payload.id !== 'string' || !payload.id.trim()) {
+      return {allowed: false, reason: 'ID tanaman wajib disertakan saat menghapus data tanaman.'};
+    }
+  }
 
   if (caller.role === 'siswa') {
     const callerGroup = normalizeGardenGroup(caller.groupId);
@@ -962,7 +981,23 @@ function applyMutation(
     case 'ADD_PLANT': {
       const plant = mutation.payload as PlantProfile;
       if (plant && plant.id) {
+        if (deletedPlantIdsStore.includes(plant.id)) {
+          deletedPlantIdsStore = deletedPlantIdsStore.filter((id) => id !== plant.id);
+          saveJsonFile(DELETED_PLANTS_FILE, deletedPlantIdsStore);
+        }
         next.plants = upsertById(next.plants, plant, false);
+      }
+      break;
+    }
+    case 'DELETE_PLANT': {
+      const payload = mutation.payload as {id?: string};
+      const plantId = typeof payload?.id === 'string' ? payload.id.trim() : '';
+      if (plantId) {
+        next.plants = next.plants.filter((p) => p.id !== plantId);
+        if (!deletedPlantIdsStore.includes(plantId)) {
+          deletedPlantIdsStore = [...deletedPlantIdsStore, plantId].slice(-500);
+          saveJsonFile(DELETED_PLANTS_FILE, deletedPlantIdsStore);
+        }
       }
       break;
     }
@@ -1081,10 +1116,26 @@ function applyMutation(
                 photos: next.photos,
               };
 
+        const effectiveDeletedIds: DeletedRecordMap = {
+          plants: Array.from(
+            new Set([
+              ...deletedPlantIdsStore,
+              ...(callerRole === 'pembina' && Array.isArray(deletedIds?.plants)
+                ? deletedIds.plants
+                : []),
+            ]),
+          ),
+          journals: callerRole === 'pembina' && deletedIds ? deletedIds.journals : [],
+          harvests: callerRole === 'pembina' && deletedIds ? deletedIds.harvests : [],
+          finances: callerRole === 'pembina' && deletedIds ? deletedIds.finances : [],
+          photos: callerRole === 'pembina' && deletedIds ? deletedIds.photos : [],
+          weeklyReports: callerRole === 'pembina' && deletedIds ? deletedIds.weeklyReports : [],
+        };
+
         const merged = mergeGardenStates(
           sanitizedIncoming,
           next,
-          callerRole === 'pembina' ? deletedIds : undefined,
+          effectiveDeletedIds,
           structuredClone(INITIAL_GARDEN_STATE.picketSchedule),
         );
         return {

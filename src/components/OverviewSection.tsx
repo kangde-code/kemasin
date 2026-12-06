@@ -42,6 +42,7 @@ interface OverviewSectionProps {
   ) => void;
   onOpenPassport: (plant: PlantProfile) => void;
   onAddPlant: (plant: PlantProfile) => Promise<void>;
+  onDeletePlant: (id: string) => Promise<void>;
 }
 
 export const OverviewSection: React.FC<OverviewSectionProps> = ({
@@ -57,6 +58,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   onNavigateTab,
   onOpenPassport,
   onAddPlant,
+  onDeletePlant,
 }) => {
   const todayDay = getIndonesianDayName();
   const todayPicket = state.picketSchedule.find((p) => p.day === todayDay);
@@ -294,6 +296,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
         permissions={permissions}
         onOpenPassport={onOpenPassport}
         onAddPlant={onAddPlant}
+        onDeletePlant={onDeletePlant}
       />
 
       {/* Real-time Growth Chart */}

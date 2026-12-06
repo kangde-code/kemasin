@@ -118,6 +118,7 @@ export interface AuthStatus {
   hasAccountsConfigured: boolean;
   configuredUsernames: string[];
   envConfiguredRoles: UserRole[];
+  backendAvailable?: boolean;
 }
 
 export interface DailyJournalEntry {
@@ -349,6 +350,7 @@ export interface SyncMutation {
     | 'DELETE_PHOTO'
     | 'TOGGLE_PHOTO_VERIFY'
     | 'ADD_PLANT'
+    | 'DELETE_PLANT'
     | 'LOG_WEEKLY_REPORT'
     | 'DELETE_WEEKLY_REPORT'
     | 'UPDATE_REFLECTION'

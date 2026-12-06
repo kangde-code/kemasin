@@ -37,6 +37,8 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
+export type DeletedIdKey = DeletedCollectionKey | 'plants';
+
 export function readDeletedIds(): DeletedRecordMap {
   try {
     if (typeof localStorage === 'undefined') return {...EMPTY_DELETED_MAP};
@@ -44,6 +46,7 @@ export function readDeletedIds(): DeletedRecordMap {
     if (!raw) return {...EMPTY_DELETED_MAP};
     const parsed = JSON.parse(raw) as Partial<DeletedRecordMap>;
     return {
+      plants: Array.isArray(parsed.plants) ? parsed.plants : [],
       journals: Array.isArray(parsed.journals) ? parsed.journals : [],
       harvests: Array.isArray(parsed.harvests) ? parsed.harvests : [],
       finances: Array.isArray(parsed.finances) ? parsed.finances : [],
@@ -55,12 +58,13 @@ export function readDeletedIds(): DeletedRecordMap {
   }
 }
 
-export function markIdDeleted(collection: DeletedCollectionKey, id: string): DeletedRecordMap {
+export function markIdDeleted(collection: DeletedIdKey, id: string): DeletedRecordMap {
   const current = readDeletedIds();
   if (!id) return current;
-  if (!current[collection].includes(id)) {
+  const existingList = current[collection] ?? [];
+  if (!existingList.includes(id)) {
     // Keep up to 500 recent tombstones per collection to stay compact
-    current[collection] = [...current[collection], id].slice(-500);
+    current[collection] = [...existingList, id].slice(-500);
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(LS_DELETED_KEY, JSON.stringify(current));

@@ -117,6 +117,7 @@ export default function App() {
     deletePhoto,
     togglePhotoVerified,
     addPlant,
+    deletePlant,
     logWeeklyReport,
     deleteWeeklyReport,
     updateCycleReflection,
@@ -393,6 +394,7 @@ export default function App() {
             onNavigateTab={handleSelectTab}
             onOpenPassport={(plant) => setPassportPlant(plant)}
             onAddPlant={addPlant}
+            onDeletePlant={deletePlant}
           />
         )}
 

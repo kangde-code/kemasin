@@ -308,9 +308,10 @@ export function useGardenStore() {
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [authStatusReady, setAuthStatusReady] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
-    hasAccountsConfigured: true,
+    hasAccountsConfigured: false,
     configuredUsernames: [],
     envConfiguredRoles: [],
+    backendAvailable: false,
   });
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<GardenGroup | undefined>(undefined);
@@ -401,10 +402,12 @@ export function useGardenStore() {
         ),
       ]);
 
+      const deleted = readDeletedIds();
+      const deletedPlantSet = new Set(deleted.plants ?? []);
       const batch = writeBatch(db);
       const existingPlantIds = new Set(plantsSnap.docs.map((d) => d.id));
       for (const p of INITIAL_GARDEN_STATE.plants) {
-        if (!existingPlantIds.has(p.id)) {
+        if (!existingPlantIds.has(p.id) && !deletedPlantSet.has(p.id)) {
           batch.set(doc(db, 'plants', p.id), buildPlantDoc(p, currentUser.uid));
         }
       }
@@ -653,28 +656,31 @@ export function useGardenStore() {
       } as WeeklyReportLog);
     }
 
-    const remotePlants: PlantProfile[] = plantsSnap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: String(data.id || d.id),
-        slug: String(data.slug || ''),
-        name: String(data.name || ''),
-        latinName: String(data.latinName || ''),
-        variety: String(data.variety || 'Organik Kebun IRMA'),
-        plotName: String(data.plotName || ''),
-        imageUrl: String(data.imageUrl || '/src/assets/images/crop_selada_hijau_1796099022565.jpg'),
-        plantedDate: String(data.plantedDate || ''),
-        cycleNumber: Number(data.cycleNumber || 1),
-        stage: data.stage,
-        origin: String(data.origin || ''),
-        cultivationProcess: Array.isArray(data.cultivationProcess) ? data.cultivationProcess : [],
-        utilization: Array.isArray(data.utilization) ? data.utilization : [],
-        harvestCycleDays: Number(data.harvestCycleDays || 35),
-        germinationDays: String(data.germinationDays || ''),
-        transplantDays: String(data.transplantDays || ''),
-        nutritionNeeds: data.nutritionNeeds || INITIAL_GARDEN_STATE.plants[0].nutritionNeeds,
-      } as PlantProfile;
-    });
+    const deletedPlantSet = new Set(deleted.plants ?? []);
+    const remotePlants: PlantProfile[] = plantsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          slug: String(data.slug || ''),
+          name: String(data.name || ''),
+          latinName: String(data.latinName || ''),
+          variety: String(data.variety || 'Organik Kebun IRMA'),
+          plotName: String(data.plotName || ''),
+          imageUrl: String(data.imageUrl || '/src/assets/images/crop_selada_hijau_1796099022565.jpg'),
+          plantedDate: String(data.plantedDate || ''),
+          cycleNumber: Number(data.cycleNumber || 1),
+          stage: data.stage,
+          origin: String(data.origin || ''),
+          cultivationProcess: Array.isArray(data.cultivationProcess) ? data.cultivationProcess : [],
+          utilization: Array.isArray(data.utilization) ? data.utilization : [],
+          harvestCycleDays: Number(data.harvestCycleDays || 35),
+          germinationDays: String(data.germinationDays || ''),
+          transplantDays: String(data.transplantDays || ''),
+          nutritionNeeds: data.nutritionNeeds || INITIAL_GARDEN_STATE.plants[0].nutritionNeeds,
+        } as PlantProfile;
+      })
+      .filter((p) => !deletedPlantSet.has(p.id));
 
     // Push any local user-managed records missing from Firestore (e.g., after redeploy or offline work)
     // Admin (technical), Wakasek, and Kepsek NEVER push routine operational garden writes.
@@ -778,7 +784,10 @@ export function useGardenStore() {
 
     const remoteSnapshot: GardenState = {
       ...stateRef.current,
-      plants: remotePlants.length > 0 ? remotePlants : stateRef.current.plants,
+      plants:
+        remotePlants.length > 0 || (deleted.plants?.length ?? 0) > 0
+          ? remotePlants
+          : stateRef.current.plants,
       journals: remoteJournals,
       harvests: remoteHarvests,
       finances: remoteFinances,
@@ -956,6 +965,20 @@ export function useGardenStore() {
                   await setDoc(doc(db, 'plants', docData.id), docData);
                 } catch (err) {
                   handleFirestoreError(err, OperationType.CREATE, `plants/${docData.id}`);
+                }
+                break;
+              }
+              case 'DELETE_PLANT': {
+                const {id} = item.payload as {id: string};
+                const safeId = sanitizeId(id, 'plant');
+                const docRef = doc(db, 'plants', safeId);
+                try {
+                  const existing = await getDoc(docRef);
+                  if (existing.exists()) {
+                    await deleteDoc(docRef);
+                  }
+                } catch (err) {
+                  handleFirestoreError(err, OperationType.DELETE, `plants/${safeId}`);
                 }
                 break;
               }
@@ -1314,10 +1337,12 @@ export function useGardenStore() {
       const ct = res.headers.get('content-type') || '';
       if (res.ok && ct.includes('application/json')) {
         const data = (await res.json()) as AuthStatus;
-        setAuthStatus(data);
+        setAuthStatus({...data, backendAvailable: true});
+      } else {
+        setAuthStatus((prev) => ({...prev, backendAvailable: false}));
       }
     } catch {
-      // keep existing status when offline
+      setAuthStatus((prev) => ({...prev, backendAvailable: false}));
     } finally {
       setAuthStatusReady(true);
     }
@@ -1607,29 +1632,33 @@ export function useGardenStore() {
     const unsub = onSnapshot(
       plantsQuery,
       (snapshot) => {
-        if (snapshot.empty) return;
-        const plants = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: String(data.id || d.id),
-            slug: String(data.slug || ''),
-            name: String(data.name || ''),
-            latinName: String(data.latinName || ''),
-            variety: String(data.variety || 'Organik Kebun IRMA'),
-            plotName: String(data.plotName || ''),
-            imageUrl: String(data.imageUrl || '/src/assets/images/crop_selada_hijau_1796099022565.jpg'),
-            plantedDate: String(data.plantedDate || ''),
-            cycleNumber: Number(data.cycleNumber || 1),
-            stage: data.stage,
-            origin: String(data.origin || ''),
-            cultivationProcess: Array.isArray(data.cultivationProcess) ? data.cultivationProcess : [],
-            utilization: Array.isArray(data.utilization) ? data.utilization : [],
-            harvestCycleDays: Number(data.harvestCycleDays || 35),
-            germinationDays: String(data.germinationDays || ''),
-            transplantDays: String(data.transplantDays || ''),
-            nutritionNeeds: data.nutritionNeeds || INITIAL_GARDEN_STATE.plants[0].nutritionNeeds,
-          } as PlantProfile;
-        });
+        const deleted = readDeletedIds();
+        const deletedPlantSet = new Set(deleted.plants ?? []);
+        if (snapshot.empty && deletedPlantSet.size === 0) return;
+        const plants = snapshot.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: String(data.id || d.id),
+              slug: String(data.slug || ''),
+              name: String(data.name || ''),
+              latinName: String(data.latinName || ''),
+              variety: String(data.variety || 'Organik Kebun IRMA'),
+              plotName: String(data.plotName || ''),
+              imageUrl: String(data.imageUrl || '/src/assets/images/crop_selada_hijau_1796099022565.jpg'),
+              plantedDate: String(data.plantedDate || ''),
+              cycleNumber: Number(data.cycleNumber || 1),
+              stage: data.stage,
+              origin: String(data.origin || ''),
+              cultivationProcess: Array.isArray(data.cultivationProcess) ? data.cultivationProcess : [],
+              utilization: Array.isArray(data.utilization) ? data.utilization : [],
+              harvestCycleDays: Number(data.harvestCycleDays || 35),
+              germinationDays: String(data.germinationDays || ''),
+              transplantDays: String(data.transplantDays || ''),
+              nutritionNeeds: data.nutritionNeeds || INITIAL_GARDEN_STATE.plants[0].nutritionNeeds,
+            } as PlantProfile;
+          })
+          .filter((p) => !deletedPlantSet.has(p.id));
         void updateLocalState((prev) => ({...prev, plants}));
       },
       (error) => {
@@ -2290,6 +2319,19 @@ export function useGardenStore() {
     [commitMutation],
   );
 
+  const deletePlant = useCallback(
+    async (id: string) => {
+      const perms = getPermissionsForRole(userRoleRef.current);
+      if (!perms.canDeletePlants) return;
+      markIdDeleted('plants', id);
+      await commitMutation('DELETE_PLANT', {id}, (prev) => ({
+        ...prev,
+        plants: prev.plants.filter((p) => p.id !== id),
+      }));
+    },
+    [commitMutation],
+  );
+
   const logWeeklyReport = useCallback(
     async (report: WeeklyReportLog) => {
       const perms = getPermissionsForRole(userRoleRef.current);
@@ -2358,14 +2400,17 @@ export function useGardenStore() {
         }),
       });
       const ct = res.headers.get('content-type') || '';
-      const data = ct.includes('application/json')
-        ? ((await res.json()) as {error?: string; status?: AuthStatus})
-        : {};
+      if (!ct.includes('application/json')) {
+        throw new Error(
+          'Server API login lokal (/api/*) tidak tersedia pada hosting statis. Gunakan tombol "Masuk dengan Akun Google".',
+        );
+      }
+      const data = (await res.json()) as {error?: string; status?: AuthStatus};
       if (!res.ok) {
         throw new Error(data.error || 'Gagal mengaktifkan password awal.');
       }
       if (data.status) {
-        setAuthStatus(data.status);
+        setAuthStatus({...data.status, backendAvailable: true});
       } else {
         await fetchAuthStatus();
       }
@@ -2382,9 +2427,12 @@ export function useGardenStore() {
         body: JSON.stringify({username, password}),
       });
       const ct = res.headers.get('content-type') || '';
-      const data = ct.includes('application/json')
-        ? ((await res.json()) as {token?: string; user?: LocalAuthUser; error?: string})
-        : {};
+      if (!ct.includes('application/json')) {
+        throw new Error(
+          'Server API login lokal (/api/*) tidak aktif pada hosting statis. Gunakan tombol "Masuk dengan Akun Google".',
+        );
+      }
+      const data = (await res.json()) as {token?: string; user?: LocalAuthUser; error?: string};
       if (!res.ok || !data.token || !data.user) {
         throw new Error(data.error || 'Username atau password tidak sesuai.');
       }
@@ -2916,6 +2964,7 @@ export function useGardenStore() {
     deletePhoto,
     togglePhotoVerified,
     addPlant,
+    deletePlant,
     logWeeklyReport,
     deleteWeeklyReport,
     updateCycleReflection,

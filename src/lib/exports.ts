@@ -150,7 +150,7 @@ export function exportJournalsExcel(state: GardenState): void {
     'Masalah & Tindakan',
     'Petugas Piket',
     'Dokumentasi',
-    'Keterangan Foto Jurnal',
+    'Lampiran Dokumentasi Jurnal',
     'Paraf Pembina',
   ];
 
@@ -639,7 +639,7 @@ export async function exportMonthlyProgressPdf(
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('4. Lampiran Foto Dokumentasi Hasil Input Jurnal', 14, cursorY);
+  doc.text('4. Lampiran Dokumentasi Jurnal', 14, cursorY);
   cursorY += 5.5;
 
   if (journalPhotos.length === 0) {
@@ -1053,7 +1053,7 @@ export async function exportOfficialJournalPdf(state: GardenState): Promise<void
     doc.text(
       `Nama Pencatat Laporan: ${recorderInfo}${
         weekAttachedPhotoCount > 0
-          ? `   |   Lampiran foto minggu ini: ${weekAttachedPhotoCount} foto di bagian Lampiran Foto Jurnal`
+          ? `   |   Lampiran minggu ini: ${weekAttachedPhotoCount} foto di bagian Lampiran Dokumentasi Jurnal`
           : ''
       }`,
       14,
@@ -1240,7 +1240,7 @@ export async function exportOfficialJournalPdf(state: GardenState): Promise<void
     styles: {fontSize: 8.5, cellPadding: 2.4, lineColor: [165, 185, 160], textColor: [15, 23, 42]},
   });
 
-  // Lampiran Foto Dokumentasi Hasil Input Jurnal
+  // Lampiran Dokumentasi Jurnal
   const allJournalPhotos = collectJournalPhotoAttachments(state);
   if (allJournalPhotos.length === 0) {
     const afterIgY = (doc as unknown as {lastAutoTable: {finalY: number}}).lastAutoTable.finalY + 8;
@@ -1248,7 +1248,7 @@ export async function exportOfficialJournalPdf(state: GardenState): Promise<void
     doc.setFontSize(8.4);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'Lampiran Foto Jurnal: Belum ada foto dokumentasi yang diunggah melalui input jurnal.',
+      'Lampiran Dokumentasi Jurnal: Belum ada foto dokumentasi yang diunggah melalui input jurnal.',
       14,
       Math.min(afterIgY, 188),
     );
@@ -1272,10 +1272,10 @@ export async function exportOfficialJournalPdf(state: GardenState): Promise<void
       const photoGridStartY = drawLandscapeKopHeader(
         doc,
         logos,
-        `LAMPIRAN FOTO DOKUMENTASI KEGIATAN JURNAL${
+        `LAMPIRAN DOKUMENTASI JURNAL${
           totalPhotoPages > 1 ? ` (${pageIdx + 1}/${totalPhotoPages})` : ''
         }`,
-        `Foto hasil input jurnal harian • ${state.metadata.schoolName} • ${state.metadata.clubName} (${allJournalPhotos.length} dokumentasi)`,
+        `Lampiran Dokumentasi Jurnal • ${state.metadata.schoolName} • ${state.metadata.clubName} (${allJournalPhotos.length} dokumentasi)`,
         primaryGreen,
       );
 

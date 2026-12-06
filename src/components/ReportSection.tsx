@@ -328,13 +328,13 @@ export const ReportSection: React.FC<ReportSectionProps> = ({
         </section>
       )}
 
-      {/* Lampiran Foto Dokumentasi Hasil Input Jurnal */}
+      {/* Lampiran Dokumentasi Jurnal */}
       <section className="rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
               <Camera className="w-5 h-5 text-emerald-700" aria-hidden="true" />
-              Lampiran Foto Dokumentasi Hasil Input Jurnal
+              Lampiran Dokumentasi Jurnal
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Seluruh foto yang diunggah saat pencatatan jurnal otomatis terlampir pada output PDF Jurnal Resmi dan PDF Progres Bulanan

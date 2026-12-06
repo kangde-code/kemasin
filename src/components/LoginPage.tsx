@@ -50,7 +50,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onSetupInitialPasswords,
   onSignInGoogle,
 }) => {
-  const needsSetup = !authStatus.hasAccountsConfigured;
+  const backendAvailable = authStatus.backendAvailable !== false;
+  const needsSetup = backendAvailable && !authStatus.hasAccountsConfigured;
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -361,6 +362,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   : `Simpan & Aktifkan 5 Peran + ${OFFICIAL_IRMA_MEMBERS.length} Akun Siswa`}
               </button>
             </form>
+          ) : !backendAvailable ? (
+            <div className="space-y-4">
+              <div className="border-b border-slate-100 pb-4">
+                <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+                  Masuk ke Aplikasi KEMAS
+                </h2>
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  Gunakan akun Google sekolah atau akun Google terdaftar untuk mengakses dashboard, jurnal, dan laporan Kebun IRMA.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 leading-relaxed">
+                <strong>Mode Hosting Cloud Statis Terdeteksi:</strong> Server login username/password lokal (<code className="font-mono">/api/*</code>) tidak aktif pada deployment statis (Cloudflare/Pages). Silakan masuk langsung menggunakan <strong>Akun Google</strong> di bawah ini (seluruh data disinkronkan melalui Firebase Firestore).
+              </div>
+            </div>
           ) : (
             <div className="space-y-4">
               <form onSubmit={handleLoginSubmit} className="space-y-4">

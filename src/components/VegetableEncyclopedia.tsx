@@ -1,13 +1,13 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import QRCode from 'qrcode';
-import {Copy, Download, ExternalLink, Globe, Plus, QrCode, Sprout} from 'lucide-react';
+import {Copy, Download, ExternalLink, Globe, Plus, QrCode, Sprout, Trash2} from 'lucide-react';
 import {
   AI_STUDIO_SHARED_URL,
   buildPlantQrUrl,
   getQrBaseUrl,
   isPrivatePreviewOrigin,
+  PUBLIC_SITE_URL,
   saveQrBaseUrl,
-  VERCEL_PUBLIC_URL,
 } from '../lib/qrUrl';
 import type {RolePermissions} from '../lib/rbac';
 import type {GardenState, PlantProfile} from '../types/garden';
@@ -17,6 +17,7 @@ interface VegetableEncyclopediaProps {
   permissions: RolePermissions;
   onOpenPassport: (plant: PlantProfile) => void;
   onAddPlant: (plant: PlantProfile) => Promise<void>;
+  onDeletePlant: (id: string) => Promise<void>;
 }
 
 export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
@@ -24,8 +25,11 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
   permissions,
   onOpenPassport,
   onAddPlant,
+  onDeletePlant,
 }) => {
   const [selectedPlantId, setSelectedPlantId] = useState<string>(state.plants[0]?.id ?? '');
+  const [confirmDeletePlantId, setConfirmDeletePlantId] = useState<string | null>(null);
+  const [deletingPlant, setDeletingPlant] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [showAddPlant, setShowAddPlant] = useState(false);
@@ -83,6 +87,16 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
     await navigator.clipboard.writeText(qrTargetUrl);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 3000);
+  };
+
+  const handleConfirmDeletePlant = async (plantId: string) => {
+    setDeletingPlant(true);
+    try {
+      await onDeletePlant(plantId);
+      setConfirmDeletePlantId(null);
+    } finally {
+      setDeletingPlant(false);
+    }
   };
 
   const handleAddPlantSubmit = async (e: React.FormEvent) => {
@@ -266,8 +280,11 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
           <button
             key={plant.id}
             type="button"
-            onClick={() => setSelectedPlantId(plant.id)}
-            className={`rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
+            onClick={() => {
+              setSelectedPlantId(plant.id);
+              setConfirmDeletePlantId(null);
+            }}
+            className={`rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer ${
               selectedPlant?.id === plant.id
                 ? 'border-emerald-700 bg-emerald-50 text-emerald-900 font-semibold'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -277,6 +294,12 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
           </button>
         ))}
       </div>
+
+      {state.plants.length === 0 && (
+        <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+          Belum ada data tanaman pada ensiklopedia kebun.
+        </div>
+      )}
 
       {selectedPlant && (
         <div className="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -291,8 +314,44 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
                 />
               </div>
               <div className="sm:col-span-7 space-y-2">
-                <div className="text-xs text-slate-500">
-                  {selectedPlant.plotName} · Siklus ke-{selectedPlant.cycleNumber} · {selectedPlant.stage}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-slate-500">
+                    {selectedPlant.plotName} · Siklus ke-{selectedPlant.cycleNumber} · {selectedPlant.stage}
+                  </div>
+                  {permissions.canDeletePlants && (
+                    <div className="flex items-center gap-1.5">
+                      {confirmDeletePlantId === selectedPlant.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingPlant}
+                            onClick={() => void handleConfirmDeletePlant(selectedPlant.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            {deletingPlant ? 'Menghapus...' : 'Ya, Hapus Tanaman'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingPlant}
+                            onClick={() => setConfirmDeletePlantId(null)}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeletePlantId(selectedPlant.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          Hapus Data Tanaman
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <h3 className="text-xl font-bold text-slate-900">
                   {selectedPlant.name}{' '}
@@ -416,9 +475,9 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
               >
                 {qrTargetUrl}
               </div>
-              {isPrivatePreviewOrigin() && qrBaseUrl === VERCEL_PUBLIC_URL && (
+              {isPrivatePreviewOrigin() && qrBaseUrl === PUBLIC_SITE_URL && (
                 <div className="mt-1 text-[10px] text-emerald-800 leading-snug">
-                  Otomatis diarahkan ke domain publik agar HP siswa tidak terkena error 403 saat memindai.
+                  Otomatis diarahkan ke domain resmi sekolah (kemas.sman2ciamis.sch.id) agar HP siswa dapat memindai QR dengan aman.
                 </div>
               )}
 
@@ -427,15 +486,15 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleSaveQrDomain(VERCEL_PUBLIC_URL)}
-                      className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-medium text-emerald-900 hover:bg-emerald-100"
+                      onClick={() => handleSaveQrDomain(PUBLIC_SITE_URL)}
+                      className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-medium text-emerald-900 hover:bg-emerald-100 cursor-pointer"
                     >
-                      Domain Vercel Publik
+                      Domain Resmi Sekolah
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSaveQrDomain(AI_STUDIO_SHARED_URL)}
-                      className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                      className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                     >
                       Link Shared AI Studio
                     </button>
@@ -445,13 +504,13 @@ export const VegetableEncyclopedia: React.FC<VegetableEncyclopediaProps> = ({
                       type="url"
                       value={domainDraft}
                       onChange={(e) => setDomainDraft(e.target.value)}
-                      placeholder="https://kemas.vercel.app"
+                      placeholder="https://kemas.sman2ciamis.sch.id"
                       className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-mono"
                     />
                     <button
                       type="button"
                       onClick={() => handleSaveQrDomain(domainDraft)}
-                      className="rounded bg-emerald-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-900 shrink-0"
+                      className="rounded bg-emerald-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-900 shrink-0 cursor-pointer"
                     >
                       Simpan
                     </button>

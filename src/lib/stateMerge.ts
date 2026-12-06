@@ -19,6 +19,7 @@ export const DUMMY_RECORD_IDS = {
 export type DeletedCollectionKey = keyof typeof DUMMY_RECORD_IDS;
 
 export interface DeletedRecordMap {
+  plants?: string[];
   journals: string[];
   harvests: string[];
   finances: string[];
@@ -27,6 +28,7 @@ export interface DeletedRecordMap {
 }
 
 export const EMPTY_DELETED_MAP: DeletedRecordMap = {
+  plants: [],
   journals: [],
   harvests: [],
   finances: [],
@@ -43,6 +45,7 @@ export function isDummyRecordId(collection: DeletedCollectionKey, id: string): b
  * and reference metadata/encyclopedia/picket schedule.
  */
 export function stripDummyRecords(state: GardenState, deleted?: DeletedRecordMap): GardenState {
+  const delPlants = new Set(deleted?.plants ?? []);
   const delJ = new Set(deleted?.journals ?? []);
   const delH = new Set(deleted?.harvests ?? []);
   const delF = new Set(deleted?.finances ?? []);
@@ -51,6 +54,7 @@ export function stripDummyRecords(state: GardenState, deleted?: DeletedRecordMap
 
   return {
     ...state,
+    plants: (state.plants ?? []).filter((p) => !delPlants.has(p.id)),
     journals: (state.journals ?? []).filter(
       (j) => !DUMMY_RECORD_IDS.journals.has(j.id) && !delJ.has(j.id),
     ),
@@ -107,13 +111,19 @@ export function mergeGardenStates(
   const newer = localIsNewer ? local : remote;
   const older = localIsNewer ? remote : local;
 
+  const delPlants = new Set(deleted?.plants ?? []);
   const delJ = new Set(deleted?.journals ?? []);
   const delH = new Set(deleted?.harvests ?? []);
   const delF = new Set(deleted?.finances ?? []);
   const delP = new Set(deleted?.photos ?? []);
   const delW = new Set(deleted?.weeklyReports ?? []);
 
-  const plants: PlantProfile[] = mergeListById(newer.plants ?? [], older.plants ?? []);
+  const plants: PlantProfile[] = mergeListById(
+    newer.plants ?? [],
+    older.plants ?? [],
+    undefined,
+    delPlants,
+  );
   const journals: DailyJournalEntry[] = mergeListById(
     newer.journals,
     older.journals,

@@ -66,7 +66,7 @@ export const ROLE_DEFINITIONS: Record<UserRole, RoleDefinition> = {
     badgeClass: 'border-slate-300 bg-slate-100 text-slate-900',
     capabilities: [
       'Mengelola akun pengguna, penetapan peran RBAC (Admin, Pembina, Wakasek, Kepsek, Siswa), & keamanan akses',
-      'Mengelola konfigurasi teknis domain QR, backup penuh sistem, & pemantauan Audit Log',
+      'Mengelola konfigurasi teknis domain QR, penghapusan data tanaman, backup penuh sistem, & pemantauan Audit Log',
       'Melakukan pemulihan teknis darurat (Emergency Restore) dengan alasan wajib tercatat di Audit Log',
     ],
     restrictions: [
@@ -157,6 +157,7 @@ export interface RolePermissions {
   canEditReflection: boolean;
   canExportReports: boolean;
   canManagePlants: boolean;
+  canDeletePlants: boolean;
   canManageGroups: boolean;
   canEditQrDomain: boolean;
   canDeleteJournalOrPhoto: boolean;
@@ -187,6 +188,7 @@ export function getPermissionsForRole(role: UserRole | null): RolePermissions {
       canEditReflection: false,
       canExportReports: false,
       canManagePlants: false,
+      canDeletePlants: false,
       canManageGroups: false,
       canEditQrDomain: false,
       canDeleteJournalOrPhoto: false,
@@ -223,6 +225,7 @@ export function getPermissionsForRole(role: UserRole | null): RolePermissions {
     canEditReflection: isPembina,
     canExportReports: isPembina || isSupervisor || isAdmin,
     canManagePlants: isPembina,
+    canDeletePlants: isAdmin || isPembina,
     canManageGroups: isPembina,
     canEditQrDomain: isAdmin,
     canDeleteJournalOrPhoto: isPembina,
@@ -242,10 +245,13 @@ export function canApplyServerMutation(
   payload?: unknown,
 ): {allowed: boolean; reason?: string} {
   if (role === 'admin') {
+    if (action === 'DELETE_PLANT') {
+      return {allowed: true};
+    }
     return {
       allowed: false,
       reason:
-        'Pemisahan kewenangan: Admin hanya mengelola teknis aplikasi, akun, keamanan, backup, dan pemulihan darurat — bukan perubahan operasional kebun.',
+        'Pemisahan kewenangan: Admin hanya mengelola teknis aplikasi, akun, keamanan, domain QR, backup, pemulihan darurat, serta penghapusan data tanaman — bukan perubahan jurnal operasional.',
     };
   }
 
@@ -331,7 +337,11 @@ export function canApplyServerMutation(
     case 'ADD_PLANT':
       return perms.canManagePlants
         ? {allowed: true}
-        : {allowed: false, reason: 'Hanya Pembina yang dapat mengelola data tanaman & lahan.'};
+        : {allowed: false, reason: 'Hanya Pembina yang dapat menambah data tanaman & lahan.'};
+    case 'DELETE_PLANT':
+      return perms.canDeletePlants
+        ? {allowed: true}
+        : {allowed: false, reason: 'Hanya Admin atau Pembina yang dapat menghapus data tanaman.'};
     case 'LOG_WEEKLY_REPORT':
       return perms.canLogWeeklyReport
         ? {allowed: true}
