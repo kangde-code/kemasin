@@ -7,8 +7,10 @@ import {
   clearBrowserSession,
   clearServerSessionToken,
   deleteBrowserAccount,
+  exportBrowserAccountsSnapshot,
   exportBrowserBackup,
   getBrowserAuthStatus,
+  hydrateBrowserAuthDb,
   listBrowserAccounts,
   listBrowserAuditLogs,
   listBrowserStudentGroups,
@@ -17,6 +19,7 @@ import {
   provisionBrowserMembers,
   readServerSessionToken,
   restoreBrowserBackup,
+  restoreBrowserFromBackupFile,
   restoreBrowserSession,
   saveServerSessionToken,
   setupBrowserInitialPasswords,
@@ -317,6 +320,28 @@ export function useGardenStore() {
       if (res.ok && ct.includes('application/json')) {
         backendAvailableRef.current = true;
         const data = (await res.json()) as AuthStatus;
+        if (!data.hasAccountsConfigured) {
+          const browserSnapshot = exportBrowserAccountsSnapshot();
+          if (Object.keys(browserSnapshot.accounts).length > 0) {
+            try {
+              const restoreRes = await fetch('/api/auth/restore-accounts', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(browserSnapshot),
+              });
+              const restoreCt = restoreRes.headers.get('content-type') || '';
+              if (restoreRes.ok && restoreCt.includes('application/json')) {
+                const restoredData = (await restoreRes.json()) as {status?: AuthStatus};
+                if (restoredData.status) {
+                  setAuthStatus({...restoredData.status, backendAvailable: true});
+                  return true;
+                }
+              }
+            } catch {
+              // ignore transient sync error
+            }
+          }
+        }
         setAuthStatus({...data, backendAvailable: true});
         return true;
       }
@@ -332,6 +357,8 @@ export function useGardenStore() {
   useEffect(() => {
     let active = true;
     (async () => {
+      await hydrateBrowserAuthDb();
+      if (!active) return;
       const hasBackend = await refreshAuthStatus();
       if (!active) return;
 
@@ -1026,6 +1053,11 @@ export function useGardenStore() {
           if (!res.ok) {
             throw new Error(data.error || 'Gagal mengaktifkan password awal.');
           }
+          try {
+            await setupBrowserInitialPasswords(passwords, membersPassword, true);
+          } catch {
+            // keep backend success even if browser crypto unavailable
+          }
           if (data.status) {
             setAuthStatus({...data.status, backendAvailable: true});
           } else {
@@ -1045,6 +1077,48 @@ export function useGardenStore() {
       setAuthStatus(browserStatus);
     },
     [refreshAuthStatus],
+  );
+
+  const restoreFromLoginBackup = useCallback(
+    async (backup: unknown) => {
+      setAuthError(null);
+      const result = restoreBrowserFromBackupFile(backup);
+      if (result.state) {
+        stateRef.current = result.state;
+        setState(result.state);
+        await writeOfflineState(result.state);
+      }
+      if (result.notes) {
+        setSupervisorNotes(result.notes);
+      }
+
+      if (backendAvailableRef.current) {
+        try {
+          const res = await fetch('/api/auth/restore-accounts', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              accounts: result.accounts,
+              studentGroups: result.studentGroups,
+            }),
+          });
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const data = (await res.json()) as {status?: AuthStatus};
+            if (data.status) {
+              setAuthStatus({...data.status, backendAvailable: true});
+              return Object.keys(result.accounts).length;
+            }
+          }
+        } catch {
+          // fallback to browser authStatus below
+        }
+      }
+
+      setAuthStatus(result.authStatus);
+      return Object.keys(result.accounts).length;
+    },
+    [],
   );
 
   const loginWithPassword = useCallback(
@@ -1163,6 +1237,13 @@ export function useGardenStore() {
       if (!res.ok) {
         throw new Error(data.error || 'Gagal menyimpan akun pengguna.');
       }
+      try {
+        if (localUserRef.current) {
+          await upsertBrowserAccount(localUserRef.current, input);
+        }
+      } catch {
+        // ignore browser mirror errors
+      }
       await fetchLocalAccounts();
       await refreshAuthStatus();
       void fetchAuditLogs();
@@ -1195,6 +1276,13 @@ export function useGardenStore() {
         : {};
       if (!res.ok) {
         throw new Error(data.error || 'Gagal menghapus akun pengguna.');
+      }
+      try {
+        if (localUserRef.current) {
+          deleteBrowserAccount(localUserRef.current, username);
+        }
+      } catch {
+        // ignore browser mirror errors
       }
       await fetchLocalAccounts();
       await refreshAuthStatus();
@@ -1247,6 +1335,13 @@ export function useGardenStore() {
         : {};
       if (!res.ok) {
         throw new Error(data.error || 'Gagal mengaktivasi akun seluruh anggota piket.');
+      }
+      try {
+        if (localUserRef.current) {
+          await provisionBrowserMembers(localUserRef.current, initialPassword, overwriteExisting);
+        }
+      } catch {
+        // ignore browser mirror errors
       }
       await fetchLocalAccounts();
       await fetchStudentGroups();
@@ -1346,6 +1441,11 @@ export function useGardenStore() {
       if (!res.ok) {
         throw new Error(data.error || 'Gagal menetapkan kelompok piket siswa.');
       }
+      try {
+        assignBrowserStudentGroup(actor, key, groupId);
+      } catch {
+        // ignore browser mirror errors
+      }
       await fetchStudentGroups();
       void fetchAuditLogs();
     },
@@ -1418,6 +1518,11 @@ export function useGardenStore() {
         stateRef.current = data.state;
         setState(data.state);
         await writeOfflineState(data.state);
+      }
+      try {
+        restoreBrowserBackup(actor, reason, backup);
+      } catch {
+        // ignore browser mirror errors
       }
       await refreshAuthStatus();
       await fetchLocalAccounts();
@@ -1498,6 +1603,7 @@ export function useGardenStore() {
     downloadAdminBackup,
     executeEmergencyRestore,
     setupInitialPasswords,
+    restoreFromLoginBackup,
     loginWithPassword,
     upsertLocalAccount,
     deleteLocalAccount,

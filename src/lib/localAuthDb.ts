@@ -4,6 +4,7 @@ import {
   normalizeMemberName,
   OFFICIAL_IRMA_MEMBERS,
 } from './memberRoster';
+import {readAuthStoreRecord, writeAuthStoreRecord} from './offlineDb';
 import {
   DEFAULT_STUDENT_GROUP,
   isValidGardenGroup,
@@ -29,10 +30,15 @@ const LS_ACCOUNTS_KEY = 'kemas_db_accounts_v1';
 const LS_GROUPS_KEY = 'kemas_db_student_groups_v1';
 const LS_NOTES_KEY = 'kemas_db_supervisor_notes_v1';
 const LS_AUDIT_KEY = 'kemas_db_audit_logs_v1';
+const IDB_ACCOUNTS_KEY = 'accounts';
+const IDB_GROUPS_KEY = 'studentGroups';
+const IDB_NOTES_KEY = 'supervisorNotes';
+const IDB_AUDIT_KEY = 'auditLogs';
 const SS_SERVER_TOKEN_KEY = 'kemas_server_session_token_v1';
 const SS_BROWSER_USER_KEY = 'kemas_browser_session_user_v1';
 
 const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
+const memoryStorageFallback = new Map<string, unknown>();
 
 export interface BrowserAccountRecord {
   uid: string;
@@ -91,21 +97,107 @@ const DEFAULT_ROLE_PROFILES: Record<
 
 function readStorageJson<T>(key: string, fallback: T): T {
   try {
-    if (typeof localStorage === 'undefined') return fallback;
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as T;
+        memoryStorageFallback.set(key, parsed);
+        return parsed;
+      }
+    }
   } catch {
-    return fallback;
+    // fallback to in-memory cache below
+  }
+  if (memoryStorageFallback.has(key)) {
+    return memoryStorageFallback.get(key) as T;
+  }
+  return fallback;
+}
+
+function writeStorageJson(key: string, value: unknown, idbKey?: string): void {
+  memoryStorageFallback.set(key, value);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  if (idbKey) {
+    void writeAuthStoreRecord(idbKey, value);
   }
 }
 
-function writeStorageJson(key: string, value: unknown): void {
+export async function hydrateBrowserAuthDb(): Promise<void> {
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(key, JSON.stringify(value));
+    const [idbAccounts, idbGroups, idbNotes, idbAudit] = await Promise.all([
+      readAuthStoreRecord<Record<string, BrowserAccountRecord>>(IDB_ACCOUNTS_KEY),
+      readAuthStoreRecord<Record<string, string>>(IDB_GROUPS_KEY),
+      readAuthStoreRecord<SupervisorNote[]>(IDB_NOTES_KEY),
+      readAuthStoreRecord<AuditLogEntry[]>(IDB_AUDIT_KEY),
+    ]);
+
+    const lsAccounts = readStorageJson<Record<string, BrowserAccountRecord>>(LS_ACCOUNTS_KEY, {});
+    const safeIdbAccounts =
+      idbAccounts && typeof idbAccounts === 'object' && !Array.isArray(idbAccounts)
+        ? idbAccounts
+        : {};
+    const safeLsAccounts =
+      lsAccounts && typeof lsAccounts === 'object' && !Array.isArray(lsAccounts) ? lsAccounts : {};
+    const mergedAccounts = {...safeIdbAccounts, ...safeLsAccounts};
+    if (Object.keys(mergedAccounts).length > 0) {
+      memoryStorageFallback.set(LS_ACCOUNTS_KEY, mergedAccounts);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(LS_ACCOUNTS_KEY, JSON.stringify(mergedAccounts));
+        }
+      } catch {
+        // ignore quota errors
+      }
+      if (Object.keys(mergedAccounts).length > Object.keys(safeIdbAccounts).length) {
+        await writeAuthStoreRecord(IDB_ACCOUNTS_KEY, mergedAccounts);
+      }
+    }
+
+    const lsGroups = readStorageJson<Record<string, string>>(LS_GROUPS_KEY, {});
+    const safeIdbGroups =
+      idbGroups && typeof idbGroups === 'object' && !Array.isArray(idbGroups) ? idbGroups : {};
+    const safeLsGroups =
+      lsGroups && typeof lsGroups === 'object' && !Array.isArray(lsGroups) ? lsGroups : {};
+    const mergedGroups = {...safeIdbGroups, ...safeLsGroups};
+    if (Object.keys(mergedGroups).length > 0) {
+      memoryStorageFallback.set(LS_GROUPS_KEY, mergedGroups);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(LS_GROUPS_KEY, JSON.stringify(mergedGroups));
+        }
+      } catch {
+        // ignore
+      }
+      if (Object.keys(mergedGroups).length > Object.keys(safeIdbGroups).length) {
+        await writeAuthStoreRecord(IDB_GROUPS_KEY, mergedGroups);
+      }
+    }
+
+    const lsNotes = readStorageJson<SupervisorNote[]>(LS_NOTES_KEY, []);
+    const safeIdbNotes = Array.isArray(idbNotes) ? idbNotes : [];
+    const safeLsNotes = Array.isArray(lsNotes) ? lsNotes : [];
+    if (safeIdbNotes.length > 0 && safeLsNotes.length === 0) {
+      writeStorageJson(LS_NOTES_KEY, safeIdbNotes);
+    } else if (safeLsNotes.length > 0 && safeIdbNotes.length === 0) {
+      await writeAuthStoreRecord(IDB_NOTES_KEY, safeLsNotes);
+    }
+
+    const lsAudit = readStorageJson<AuditLogEntry[]>(LS_AUDIT_KEY, []);
+    const safeIdbAudit = Array.isArray(idbAudit) ? idbAudit : [];
+    const safeLsAudit = Array.isArray(lsAudit) ? lsAudit : [];
+    if (safeIdbAudit.length > 0 && safeLsAudit.length === 0) {
+      writeStorageJson(LS_AUDIT_KEY, safeIdbAudit);
+    } else if (safeLsAudit.length > 0 && safeIdbAudit.length === 0) {
+      await writeAuthStoreRecord(IDB_AUDIT_KEY, safeLsAudit);
+    }
   } catch {
-    // ignore storage quota errors
+    // ignore hydration errors
   }
 }
 
@@ -211,7 +303,7 @@ function loadAccountsMap(): Record<string, BrowserAccountRecord> {
 }
 
 function saveAccountsMap(accounts: Record<string, BrowserAccountRecord>): void {
-  writeStorageJson(LS_ACCOUNTS_KEY, accounts);
+  writeStorageJson(LS_ACCOUNTS_KEY, accounts, IDB_ACCOUNTS_KEY);
 }
 
 function loadGroupsMap(): Record<string, string> {
@@ -220,7 +312,17 @@ function loadGroupsMap(): Record<string, string> {
 }
 
 function saveGroupsMap(groups: Record<string, string>): void {
-  writeStorageJson(LS_GROUPS_KEY, groups);
+  writeStorageJson(LS_GROUPS_KEY, groups, IDB_GROUPS_KEY);
+}
+
+export function exportBrowserAccountsSnapshot(): {
+  accounts: Record<string, BrowserAccountRecord>;
+  studentGroups: Record<string, string>;
+} {
+  return {
+    accounts: loadAccountsMap(),
+    studentGroups: loadGroupsMap(),
+  };
 }
 
 function resolveGroupForBrowserAccount(params: {
@@ -263,7 +365,7 @@ export function appendBrowserAuditLog(entry: {
     ...(entry.emergency ? {emergency: true} : {}),
   };
   const next = [record, ...safeList].slice(0, 500);
-  writeStorageJson(LS_AUDIT_KEY, next);
+  writeStorageJson(LS_AUDIT_KEY, next, IDB_AUDIT_KEY);
   return record;
 }
 
@@ -303,7 +405,7 @@ export function addBrowserSupervisorNote(
     createdAt: new Date().toISOString(),
   };
   const next = [note, ...listBrowserSupervisorNotes()].slice(0, 200);
-  writeStorageJson(LS_NOTES_KEY, next);
+  writeStorageJson(LS_NOTES_KEY, next, IDB_NOTES_KEY);
 
   appendBrowserAuditLog({
     actorUid: actor.uid,
@@ -335,9 +437,10 @@ export function getBrowserAuthStatus(): AuthStatus {
 export async function setupBrowserInitialPasswords(
   passwords: Record<UserRole, string>,
   membersPassword?: string,
+  allowOverwrite = false,
 ): Promise<AuthStatus> {
   const existing = loadAccountsMap();
-  if (Object.keys(existing).length > 0) {
+  if (!allowOverwrite && Object.keys(existing).length > 0) {
     throw new Error(
       'Akun peran sudah aktif di database. Gunakan akun Admin untuk menambah atau mereset password.',
     );
@@ -930,7 +1033,7 @@ export function restoreBrowserBackup(
     ? parsed.supervisorNotes.slice(0, 200)
     : listBrowserSupervisorNotes();
   if (Array.isArray(parsed.supervisorNotes)) {
-    writeStorageJson(LS_NOTES_KEY, nextNotes);
+    writeStorageJson(LS_NOTES_KEY, nextNotes, IDB_NOTES_KEY);
   }
 
   appendBrowserAuditLog({
@@ -946,4 +1049,96 @@ export function restoreBrowserBackup(
   });
 
   return {state: nextState, notes: nextNotes};
+}
+
+export function restoreBrowserFromBackupFile(backup: unknown): {
+  state?: GardenState;
+  notes?: SupervisorNote[];
+  accounts: Record<string, BrowserAccountRecord>;
+  studentGroups: Record<string, string>;
+  authStatus: AuthStatus;
+} {
+  const parsed = backup as {
+    gardenState?: GardenState;
+    accounts?: Record<string, BrowserAccountRecord>;
+    studentGroups?: Record<string, string>;
+    supervisorNotes?: SupervisorNote[];
+  };
+
+  const incomingAccounts = parsed?.accounts;
+  if (!incomingAccounts || typeof incomingAccounts !== 'object' || Array.isArray(incomingAccounts)) {
+    throw new Error('Berkas backup tidak berisi daftar akun database (accounts).');
+  }
+
+  const sanitizedAccounts: Record<string, BrowserAccountRecord> = {};
+  for (const [key, acc] of Object.entries(incomingAccounts)) {
+    if (!acc || typeof acc !== 'object') continue;
+    const uname = String(acc.username || key).trim().toLowerCase();
+    if (!USERNAME_REGEX.test(uname) || !isValidUserRole(acc.role) || !acc.passwordHash) {
+      continue;
+    }
+    sanitizedAccounts[uname] = {
+      uid: String(acc.uid || `local-${uname}`),
+      username: uname,
+      displayName: String(acc.displayName || uname).slice(0, 120),
+      role: acc.role,
+      ...(acc.jabatan ? {jabatan: String(acc.jabatan).slice(0, 120)} : {}),
+      ...(acc.role === 'siswa' ? {groupId: normalizeGardenGroup(acc.groupId)} : {}),
+      passwordHash: String(acc.passwordHash),
+      createdAt: String(acc.createdAt || new Date().toISOString()),
+      updatedAt: String(acc.updatedAt || new Date().toISOString()),
+    };
+  }
+
+  if (Object.keys(sanitizedAccounts).length === 0) {
+    throw new Error('Berkas backup tidak memiliki akun aktif yang valid untuk dipulihkan.');
+  }
+
+  const sanitizedGroups: Record<string, string> = {};
+  if (
+    parsed.studentGroups &&
+    typeof parsed.studentGroups === 'object' &&
+    !Array.isArray(parsed.studentGroups)
+  ) {
+    for (const [k, v] of Object.entries(parsed.studentGroups)) {
+      if (isValidGardenGroup(v)) {
+        sanitizedGroups[k.trim().toLowerCase()] = v;
+      }
+    }
+  }
+  for (const acc of Object.values(sanitizedAccounts)) {
+    if (acc.role === 'siswa' && acc.groupId && !sanitizedGroups[acc.username]) {
+      sanitizedGroups[acc.username] = acc.groupId;
+    }
+  }
+
+  saveAccountsMap(sanitizedAccounts);
+  saveGroupsMap(sanitizedGroups);
+
+  let nextNotes: SupervisorNote[] | undefined;
+  if (Array.isArray(parsed.supervisorNotes)) {
+    nextNotes = parsed.supervisorNotes.slice(0, 200);
+    writeStorageJson(LS_NOTES_KEY, nextNotes, IDB_NOTES_KEY);
+  }
+
+  let nextState: GardenState | undefined;
+  if (
+    parsed.gardenState &&
+    Array.isArray(parsed.gardenState.plants) &&
+    Array.isArray(parsed.gardenState.journals)
+  ) {
+    nextState = stripDummyRecords({
+      ...parsed.gardenState,
+      picketSchedule: structuredClone(INITIAL_GARDEN_STATE.picketSchedule),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  return {
+    ...(nextState ? {state: nextState} : {}),
+    ...(nextNotes ? {notes: nextNotes} : {}),
+    accounts: sanitizedAccounts,
+    studentGroups: sanitizedGroups,
+    authStatus: getBrowserAuthStatus(),
+  };
 }

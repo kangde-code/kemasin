@@ -137,13 +137,26 @@ const DEFAULT_ROLE_PROFILES: Record<
 const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
 
 function hashPassword(plain: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const saltBytes = crypto.randomBytes(16);
+  const derived = crypto.pbkdf2Sync(plain, saltBytes, 100_000, 32, 'sha256');
+  return `pbkdf2:${saltBytes.toString('hex')}:${derived.toString('hex')}`;
 }
 
 function verifyPasswordHash(plain: string, storedHash: string): boolean {
   const parts = storedHash.split(':');
+  if (parts.length === 3 && parts[0] === 'pbkdf2') {
+    const [, saltHex, keyHex] = parts;
+    if (!saltHex || !keyHex) return false;
+    try {
+      const saltBuf = Buffer.from(saltHex, 'hex');
+      const expectedBuf = Buffer.from(keyHex, 'hex');
+      const derivedBuf = crypto.pbkdf2Sync(plain, saltBuf, 100_000, 32, 'sha256');
+      if (expectedBuf.length !== derivedBuf.length) return false;
+      return crypto.timingSafeEqual(expectedBuf, derivedBuf);
+    } catch {
+      return false;
+    }
+  }
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
   if (!salt || !keyHex) return false;
@@ -1065,6 +1078,99 @@ async function startServer() {
       ok: true,
       status: getAuthStatusSnapshot(),
       createdMembersCount: OFFICIAL_IRMA_MEMBERS.length,
+    });
+  });
+
+  app.post('/api/auth/restore-accounts', (req, res) => {
+    const status = getAuthStatusSnapshot();
+    if (status.hasAccountsConfigured) {
+      res.status(409).json({
+        error: 'Akun sudah aktif di server sehingga tidak perlu dipulihkan ulang.',
+        status,
+      });
+      return;
+    }
+
+    const body = req.body as {
+      accounts?: Record<string, Partial<LocalAccountRecord>>;
+      studentGroups?: Record<string, string>;
+    };
+    const incomingAccounts = body?.accounts;
+    if (!incomingAccounts || typeof incomingAccounts !== 'object' || Array.isArray(incomingAccounts)) {
+      res.status(400).json({error: 'Snapshot akun tidak valid.'});
+      return;
+    }
+
+    const sanitized: Record<string, LocalAccountRecord> = {};
+    const nowIso = new Date().toISOString();
+    for (const [key, acc] of Object.entries(incomingAccounts)) {
+      if (!acc || typeof acc !== 'object') continue;
+      const uname = String(acc.username || key).trim().toLowerCase();
+      const passwordHash = String(acc.passwordHash || '').trim();
+      if (!USERNAME_REGEX.test(uname) || !isValidUserRole(acc.role) || !passwordHash) {
+        continue;
+      }
+      const isValidHash =
+        /^pbkdf2:[a-f0-9]{16,}:[a-f0-9]{32,}$/i.test(passwordHash) ||
+        /^[a-f0-9]{16,}:[a-f0-9]{64,}$/i.test(passwordHash);
+      if (!isValidHash) {
+        continue;
+      }
+      const resolvedGroup =
+        acc.role === 'siswa' ? normalizeGardenGroup(acc.groupId) : undefined;
+      sanitized[uname] = {
+        uid: String(acc.uid || `local-${uname}`).slice(0, 128),
+        username: uname,
+        displayName: String(acc.displayName || uname).slice(0, 120),
+        role: acc.role,
+        ...(acc.jabatan ? {jabatan: String(acc.jabatan).slice(0, 120)} : {}),
+        ...(resolvedGroup ? {groupId: resolvedGroup} : {}),
+        passwordHash,
+        createdAt: String(acc.createdAt || nowIso),
+        updatedAt: String(acc.updatedAt || nowIso),
+      };
+    }
+
+    if (Object.keys(sanitized).length === 0) {
+      res.status(400).json({error: 'Tidak ada akun valid di snapshot untuk dipulihkan.'});
+      return;
+    }
+
+    accountsStore = {accounts: sanitized};
+    saveAccountsStore(accountsStore);
+
+    if (
+      body.studentGroups &&
+      typeof body.studentGroups === 'object' &&
+      !Array.isArray(body.studentGroups)
+    ) {
+      for (const [k, v] of Object.entries(body.studentGroups)) {
+        if (isValidGardenGroup(v)) {
+          studentGroupsMap[k.trim().toLowerCase()] = v;
+        }
+      }
+    }
+    for (const acc of Object.values(sanitized)) {
+      if (acc.role === 'siswa' && acc.groupId && !studentGroupsMap[acc.username]) {
+        studentGroupsMap[acc.username] = acc.groupId;
+      }
+    }
+    saveJsonFile(STUDENT_GROUPS_FILE, studentGroupsMap);
+
+    appendAuditLog({
+      actorUid: 'system-sync',
+      actorUsername: 'system',
+      actorName: 'Sinkronisasi Database KEMAS',
+      actorRole: 'admin',
+      action: 'AUTH_ACCOUNTS_HYDRATED',
+      category: 'auth',
+      target: `${Object.keys(sanitized).length} akun`,
+      summary: `Memulihkan ${Object.keys(sanitized).length} akun terenkripsi dari database peramban ke server.`,
+    });
+
+    res.json({
+      ok: true,
+      status: getAuthStatusSnapshot(),
     });
   });
 

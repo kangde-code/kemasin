@@ -12,11 +12,13 @@ import {
   Search,
   ShieldCheck,
   Sprout,
+  Upload,
   Users,
 } from 'lucide-react';
 import {OFFICIAL_IRMA_MEMBERS} from '../lib/memberRoster';
 import {ALL_USER_ROLES, ROLE_DEFINITIONS} from '../lib/rbac';
 import type {AuthStatus, GardenMetadata, PicketDay, UserRole} from '../types/garden';
+import {LoginInstallCard} from './PWAInstallButton';
 
 interface LoginPageProps {
   metadata: GardenMetadata;
@@ -28,6 +30,7 @@ interface LoginPageProps {
     passwords: Record<UserRole, string>,
     membersPassword?: string,
   ) => Promise<void>;
+  onRestoreFromBackup?: (backup: unknown) => Promise<number>;
 }
 
 const ROLE_DEFAULT_USERNAMES: Record<UserRole, string> = {
@@ -47,6 +50,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onClearAuthError,
   onLoginWithPassword,
   onSetupInitialPasswords,
+  onRestoreFromBackup,
 }) => {
   const needsSetup = !authStatus.hasAccountsConfigured;
 
@@ -54,6 +58,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [setupDoneNotice, setSetupDoneNotice] = useState<string | null>(null);
 
@@ -71,6 +76,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [showMemberPicker, setShowMemberPicker] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
   const [memberDayFilter, setMemberDayFilter] = useState<'ALL' | PicketDay>('ALL');
+  const backupInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const configuredSet = useMemo(
     () => new Set(authStatus.configuredUsernames.map((u) => u.toLowerCase())),
@@ -154,6 +160,29 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setUsername(memberUsername);
     setLocalError(null);
     onClearAuthError();
+  };
+
+  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onRestoreFromBackup) return;
+    setLocalError(null);
+    onClearAuthError();
+    setRestoringBackup(true);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as unknown;
+      const count = await onRestoreFromBackup(parsed);
+      setSetupDoneNotice(
+        `Berhasil memulihkan ${count} akun database & data kebun dari berkas backup! Silakan langsung masuk dengan username dan password Anda.`,
+      );
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Gagal membaca berkas backup JSON. Pastikan formatnya valid.',
+      );
+    } finally {
+      setRestoringBackup(false);
+    }
   };
 
   const activeError = localError || authError;
@@ -358,6 +387,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   ? 'Mengaktifkan Akun...'
                   : `Simpan & Aktifkan 5 Peran + ${OFFICIAL_IRMA_MEMBERS.length} Akun Siswa`}
               </button>
+
+              {onRestoreFromBackup && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-600 leading-relaxed">
+                    Sudah pernah membuat password di perangkat lain atau punya file backup?
+                  </span>
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleRestoreBackupFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={restoringBackup}
+                    onClick={() => backupInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer min-h-[34px]"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    {restoringBackup ? 'Memulihkan...' : 'Pulihkan Backup (.json)'}
+                  </button>
+                </div>
+              )}
             </form>
           ) : (
             <div className="space-y-4">
@@ -535,6 +588,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
             </div>
           )}
+
+          <div className="pt-2 border-t border-slate-100">
+            <LoginInstallCard />
+          </div>
         </section>
       </div>
     </div>

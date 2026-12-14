@@ -8,9 +8,10 @@ import {
 } from './stateMerge';
 
 const DB_NAME = 'irma_kebun_offline_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STATE_STORE = 'app_state';
 const QUEUE_STORE = 'sync_queue';
+const AUTH_STORE = 'auth_store';
 const STATE_KEY = 'current';
 const LS_STATE_KEY = 'irma_kebun_state_fallback';
 const LS_QUEUE_KEY = 'irma_kebun_queue_fallback';
@@ -31,10 +32,41 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(QUEUE_STORE)) {
         db.createObjectStore(QUEUE_STORE, {keyPath: 'id'});
       }
+      if (!db.objectStoreNames.contains(AUTH_STORE)) {
+        db.createObjectStore(AUTH_STORE);
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+export async function readAuthStoreRecord<T>(key: string): Promise<T | null> {
+  try {
+    const db = await openDatabase();
+    return await new Promise<T | null>((resolve, reject) => {
+      const tx = db.transaction(AUTH_STORE, 'readonly');
+      const req = tx.objectStore(AUTH_STORE).get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function writeAuthStoreRecord(key: string, value: unknown): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(AUTH_STORE, 'readwrite');
+      tx.objectStore(AUTH_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore IndexedDB errors; localStorage mirror still handles persistence
+  }
 }
 
 export type DeletedIdKey = DeletedCollectionKey | 'plants';

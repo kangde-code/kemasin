@@ -89,6 +89,7 @@ export default function App() {
     downloadAdminBackup,
     executeEmergencyRestore,
     setupInitialPasswords,
+    restoreFromLoginBackup,
     loginWithPassword,
     upsertLocalAccount,
     deleteLocalAccount,
@@ -189,6 +190,7 @@ export default function App() {
           onClearAuthError={clearAuthError}
           onLoginWithPassword={loginWithPassword}
           onSetupInitialPasswords={setupInitialPasswords}
+          onRestoreFromBackup={restoreFromLoginBackup}
         />
         <PlantPassportModal
           plant={passportPlant}
