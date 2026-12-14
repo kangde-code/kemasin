@@ -178,6 +178,11 @@ export const RbacAccessModal: React.FC<RbacAccessModalProps> = ({
     };
   }, [studentGroupsList]);
 
+  const parsedBatchProvision = useMemo(
+    () => parseBatchMemberPasswordsInput(batchPassword, {allowEmpty: false}),
+    [batchPassword],
+  );
+
   if (!open) return null;
 
   const activeRoleDef = userRole ? ROLE_DEFINITIONS[userRole] : null;
@@ -256,11 +261,6 @@ export const RbacAccessModal: React.FC<RbacAccessModalProps> = ({
       setDeletingUsername(null);
     }
   };
-
-  const parsedBatchProvision = useMemo(
-    () => parseBatchMemberPasswordsInput(batchPassword, {allowEmpty: false}),
-    [batchPassword],
-  );
 
   const handleProvisionBatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
