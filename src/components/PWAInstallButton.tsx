@@ -1,6 +1,5 @@
 import React, {useState} from 'react';
-import type {User} from 'firebase/auth';
-import {Check, Download, LogIn, RefreshCw, ShieldCheck, Wifi, WifiOff} from 'lucide-react';
+import {Check, Download, RefreshCw, ShieldCheck, Wifi, WifiOff} from 'lucide-react';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 import {ROLE_DEFINITIONS} from '../lib/rbac';
 import type {UserRole} from '../types/garden';
@@ -79,7 +78,6 @@ interface SyncToolbarProps {
   authLoading: boolean;
   roleLoading: boolean;
   onOpenAccessModal: () => void;
-  onSignIn: () => void;
 }
 
 export const SyncStatusBar: React.FC<SyncToolbarProps> = ({
@@ -97,7 +95,6 @@ export const SyncStatusBar: React.FC<SyncToolbarProps> = ({
   authLoading,
   roleLoading,
   onOpenAccessModal,
-  onSignIn,
 }) => {
   const roleDef = userRole ? ROLE_DEFINITIONS[userRole] : null;
 
@@ -137,25 +134,15 @@ export const SyncStatusBar: React.FC<SyncToolbarProps> = ({
 
         <div className="flex items-center gap-2 shrink-0">
           {!authLoading && !isAuthenticated && (
-            <>
-              <button
-                type="button"
-                onClick={onSignIn}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 min-h-[32px]"
-              >
-                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                Masuk Google
-              </button>
-              <button
-                type="button"
-                onClick={onOpenAccessModal}
-                aria-label="Info Hak Akses RBAC"
-                className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[32px]"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                Hak Akses
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={onOpenAccessModal}
+              aria-label="Info Hak Akses RBAC"
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[32px]"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              Hak Akses
+            </button>
           )}
 
           {isAuthenticated && (

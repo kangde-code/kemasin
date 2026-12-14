@@ -4,10 +4,8 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import firebaseConfig from './firebase-applet-config.json' with {type: 'json'};
 import {INITIAL_GARDEN_STATE} from './src/data/seedData.ts';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   canApplyServerMutation,
   DEFAULT_STUDENT_GROUP,
   isValidGardenGroup,
@@ -38,13 +36,11 @@ import type {
   NotificationSettings,
   PhotoDocRecord,
   PlantProfile,
-  RoleInviteRecord,
   StudentGroupDirectoryEntry,
   SupervisorNote,
   SupervisorNoteType,
   SyncMutation,
   UserRole,
-  UserRoleRecord,
   WeeklyReportLog,
 } from './src/types/garden.ts';
 
@@ -53,17 +49,11 @@ const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.resolve(__dirname, '.data');
 const DB_FILE = path.join(DATA_DIR, 'irma-garden-db.json');
-const RBAC_FILE = path.join(DATA_DIR, 'rbac-roles.json');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'rbac-accounts.json');
 const AUDIT_LOG_FILE = path.join(DATA_DIR, 'audit-logs.json');
 const SUPERVISOR_NOTES_FILE = path.join(DATA_DIR, 'supervisor-notes.json');
 const STUDENT_GROUPS_FILE = path.join(DATA_DIR, 'student-groups.json');
 const DELETED_PLANTS_FILE = path.join(DATA_DIR, 'deleted-plants.json');
-
-interface RbacStore {
-  userRoles: Record<string, UserRoleRecord>;
-  invites: Record<string, RoleInviteRecord>;
-}
 
 interface LocalAccountRecord {
   uid: string;
@@ -83,13 +73,12 @@ interface AccountsStore {
 
 interface VerifiedCaller {
   uid: string;
-  email: string;
-  username?: string;
+  username: string;
   displayName: string;
   role: UserRole;
   jabatan?: string;
   groupId?: string;
-  authMode: 'google' | 'password';
+  authMode: 'password';
 }
 
 const SESSION_SECRET =
@@ -436,7 +425,6 @@ function verifyLocalSessionToken(token: string): VerifiedCaller | null {
     if (!activeAccount) return null;
     return {
       uid: activeAccount.uid,
-      email: '',
       username: activeAccount.username,
       displayName: activeAccount.displayName,
       role: activeAccount.role,
@@ -464,202 +452,18 @@ function checkLoginRateLimit(ip: string): boolean {
   return true;
 }
 
-const FIREBASE_CERTS_URL =
-  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-let cachedCerts: Record<string, string> = {};
-let certsExpiresAt = 0;
-
 function decodeBase64Url(input: string): Buffer {
   const padded = input.replace(/-/g, '+').replace(/_/g, '/');
   const padLen = (4 - (padded.length % 4)) % 4;
   return Buffer.from(padded + '='.repeat(padLen), 'base64');
 }
 
-async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
-  const now = Date.now();
-  if (!forceRefresh && certsExpiresAt > now && Object.keys(cachedCerts).length > 0) {
-    return cachedCerts;
-  }
-  const resp = await fetch(FIREBASE_CERTS_URL);
-  if (!resp.ok) {
-    throw new Error('Gagal mengambil sertifikat verifikasi Firebase.');
-  }
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  cachedCerts = (await resp.json()) as Record<string, string>;
-  certsExpiresAt = Date.now() + Math.max(60, maxAgeSec) * 1000;
-  return cachedCerts;
-}
-
-async function verifyFirebaseIdToken(
-  token: string,
-): Promise<{uid: string; email: string; displayName: string} | null> {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const [headerB64, payloadB64, sigB64] = parts;
-    const header = JSON.parse(decodeBase64Url(headerB64).toString('utf8')) as {
-      alg?: string;
-      kid?: string;
-    };
-    if (header.alg !== 'RS256' || !header.kid) return null;
-
-    const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8')) as {
-      aud?: string;
-      iss?: string;
-      sub?: string;
-      exp?: number;
-      iat?: number;
-      email?: string;
-      email_verified?: boolean;
-      name?: string;
-    };
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const expectedIss = `https://securetoken.google.com/${firebaseConfig.projectId}`;
-    if (
-      payload.aud !== firebaseConfig.projectId ||
-      payload.iss !== expectedIss ||
-      !payload.sub ||
-      typeof payload.exp !== 'number' ||
-      payload.exp <= nowSec ||
-      payload.email_verified !== true ||
-      typeof payload.email !== 'string' ||
-      !payload.email.includes('@')
-    ) {
-      return null;
-    }
-
-    let certs = await getFirebasePublicCerts(false);
-    let cert = certs[header.kid];
-    if (!cert) {
-      certs = await getFirebasePublicCerts(true);
-      cert = certs[header.kid];
-    }
-    if (!cert) return null;
-
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${headerB64}.${payloadB64}`);
-    verifier.end();
-    const signatureValid = verifier.verify(cert, decodeBase64Url(sigB64));
-    if (!signatureValid) return null;
-
-    return {
-      uid: payload.sub,
-      email: payload.email.trim().toLowerCase(),
-      displayName: (payload.name || payload.email.split('@')[0] || 'Pengguna').slice(0, 120),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadRbacStore(): RbacStore {
-  try {
-    if (fs.existsSync(RBAC_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(RBAC_FILE, 'utf-8')) as RbacStore;
-      if (parsed && typeof parsed === 'object') {
-        return {
-          userRoles: parsed.userRoles && typeof parsed.userRoles === 'object' ? parsed.userRoles : {},
-          invites: parsed.invites && typeof parsed.invites === 'object' ? parsed.invites : {},
-        };
-      }
-    }
-  } catch (err) {
-    console.warn('RBAC store read fallback:', err);
-  }
-  return {userRoles: {}, invites: {}};
-}
-
-function saveRbacStore(store: RbacStore): void {
-  try {
-    fs.mkdirSync(DATA_DIR, {recursive: true});
-    fs.writeFileSync(RBAC_FILE, JSON.stringify(store, null, 2), 'utf-8');
-  } catch (err) {
-    console.warn('RBAC store disk write skipped:', err);
-  }
-}
-
-let rbacStore: RbacStore = loadRbacStore();
-
-function resolveOrProvisionCallerRole(identity: {
-  uid: string;
-  email: string;
-  displayName: string;
-}): VerifiedCaller {
-  const emailLower = identity.email.toLowerCase();
-  const nowIso = new Date().toISOString();
-
-  if (emailLower === BOOTSTRAP_ADMIN_EMAIL) {
-    const record: UserRoleRecord = {
-      uid: identity.uid,
-      displayName: rbacStore.userRoles[identity.uid]?.displayName || identity.displayName,
-      role: 'admin',
-      jabatan: 'Administrator Teknis Aplikasi',
-      assignedByUid: identity.uid,
-      createdAt: rbacStore.userRoles[identity.uid]?.createdAt || nowIso,
-      updatedAt: nowIso,
-    };
-    rbacStore.userRoles[identity.uid] = record;
-    saveRbacStore(rbacStore);
-    return {...identity, role: 'admin', jabatan: record.jabatan, authMode: 'google'};
-  }
-
-  const existingRole = rbacStore.userRoles[identity.uid];
-  if (existingRole && isValidUserRole(existingRole.role)) {
-    const resolvedGroup = resolveStudentGroupForIdentity({
-      role: existingRole.role,
-      uid: identity.uid,
-      explicitGroup: existingRole.groupId,
-    });
-    return {
-      ...identity,
-      role: existingRole.role,
-      jabatan: existingRole.jabatan,
-      ...(resolvedGroup ? {groupId: resolvedGroup} : {}),
-      authMode: 'google',
-    };
-  }
-
-  const invite = rbacStore.invites[emailLower];
-  const resolvedRole: UserRole = invite && isValidUserRole(invite.role) ? invite.role : 'siswa';
-  const resolvedGroup = resolveStudentGroupForIdentity({
-    role: resolvedRole,
-    uid: identity.uid,
-    explicitGroup: invite?.groupId,
-  });
-  rbacStore.userRoles[identity.uid] = {
-    uid: identity.uid,
-    displayName: invite?.displayName || identity.displayName,
-    role: resolvedRole,
-    ...(invite?.jabatan ? {jabatan: invite.jabatan} : {}),
-    ...(resolvedGroup ? {groupId: resolvedGroup} : {}),
-    assignedByUid: invite?.assignedByUid || identity.uid,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-  saveRbacStore(rbacStore);
-  return {
-    ...identity,
-    role: resolvedRole,
-    jabatan: invite?.jabatan,
-    ...(resolvedGroup ? {groupId: resolvedGroup} : {}),
-    authMode: 'google',
-  };
-}
-
 async function authenticateRequest(req: express.Request): Promise<VerifiedCaller | null> {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
-  if (!token) return null;
-  if (token.startsWith('kemas.')) {
-    return verifyLocalSessionToken(token);
-  }
-  const identity = await verifyFirebaseIdToken(token);
-  if (!identity) return null;
-  return resolveOrProvisionCallerRole(identity);
+  if (!token || !token.startsWith('kemas.')) return null;
+  return verifyLocalSessionToken(token);
 }
 
 function loadDatabase(): GardenState {
@@ -1953,30 +1757,6 @@ async function startServer() {
       }
     }
 
-    for (const roleRec of Object.values(rbacStore.userRoles)) {
-      if (roleRec.role === 'siswa' && !byKey.has(roleRec.uid)) {
-        const grp = resolveStudentGroupForIdentity({
-          role: 'siswa',
-          uid: roleRec.uid,
-          explicitGroup: roleRec.groupId,
-        })!;
-        const stats = computeMemberStats({
-          uid: roleRec.uid,
-          displayName: roleRec.displayName,
-        });
-        byKey.set(roleRec.uid, {
-          key: roleRec.uid,
-          displayName: roleRec.displayName,
-          jabatan: roleRec.jabatan,
-          groupId: grp,
-          picketDay: groupIdToPicketDay(grp),
-          source: 'google',
-          accountActive: true,
-          ...stats,
-        });
-      }
-    }
-
     res.json({students: Array.from(byKey.values())});
   });
 
@@ -1997,7 +1777,7 @@ async function startServer() {
     const body = req.body as {key?: string; groupId?: string};
     const key = String(body?.key || '').trim();
     if (!key) {
-      res.status(400).json({error: 'Identitas siswa (username/UID) wajib dipilih.'});
+      res.status(400).json({error: 'Identitas siswa (username) wajib dipilih.'});
       return;
     }
     if (!isValidGardenGroup(body?.groupId)) {
@@ -2007,9 +1787,8 @@ async function startServer() {
 
     const cleanKey = key.toLowerCase();
     const localAcc = accountsStore.accounts[cleanKey];
-    const googleRec = rbacStore.userRoles[key];
     const rosterMember = OFFICIAL_IRMA_MEMBERS.find((m) => m.username === cleanKey);
-    if (!localAcc && !googleRec && !rosterMember) {
+    if (!localAcc && !rosterMember) {
       res.status(404).json({error: 'Akun atau anggota siswa tidak ditemukan.'});
       return;
     }
@@ -2017,12 +1796,8 @@ async function startServer() {
       res.status(400).json({error: 'Hanya akun dengan peran Siswa yang memiliki kelompok piket.'});
       return;
     }
-    if (googleRec && googleRec.role !== 'siswa') {
-      res.status(400).json({error: 'Hanya pengguna dengan peran Siswa yang memiliki kelompok piket.'});
-      return;
-    }
 
-    const storageKey = localAcc ? localAcc.username : rosterMember ? rosterMember.username : googleRec!.uid;
+    const storageKey = localAcc ? localAcc.username : rosterMember!.username;
     studentGroupsMap[storageKey] = body.groupId;
     saveJsonFile(STUDENT_GROUPS_FILE, studentGroupsMap);
 
@@ -2030,11 +1805,6 @@ async function startServer() {
       localAcc.groupId = body.groupId;
       localAcc.updatedAt = new Date().toISOString();
       saveAccountsStore(accountsStore);
-    }
-    if (googleRec) {
-      googleRec.groupId = body.groupId;
-      googleRec.updatedAt = new Date().toISOString();
-      saveRbacStore(rbacStore);
     }
 
     appendAuditLog({
@@ -2046,7 +1816,7 @@ async function startServer() {
       category: 'operational',
       target: storageKey,
       summary: `Pembina menetapkan ${
-        localAcc?.displayName || rosterMember?.displayName || googleRec?.displayName
+        localAcc?.displayName || rosterMember?.displayName
       } (${storageKey}) ke ${body.groupId}.`,
     });
 
@@ -2080,11 +1850,11 @@ async function startServer() {
     res.json({
       format: 'kemas-backup-v1',
       exportedAt: new Date().toISOString(),
-      exportedBy: caller.username || caller.email || caller.uid,
+      exportedBy: caller.username || caller.uid,
       gardenState: stripDummyRecords(gardenState),
+      accounts: accountsStore.accounts,
       studentGroups: studentGroupsMap,
       supervisorNotes: supervisorNotesStore,
-      rbacRoles: rbacStore,
     });
   });
 
@@ -2105,6 +1875,7 @@ async function startServer() {
       reason?: string;
       backup?: {
         gardenState?: GardenState;
+        accounts?: Record<string, LocalAccountRecord>;
         studentGroups?: Record<string, string>;
         supervisorNotes?: SupervisorNote[];
       };
@@ -2139,6 +1910,14 @@ async function startServer() {
     saveDatabase(gardenState);
 
     if (
+      body.backup?.accounts &&
+      typeof body.backup.accounts === 'object' &&
+      !Array.isArray(body.backup.accounts)
+    ) {
+      accountsStore = {accounts: body.backup.accounts};
+      saveAccountsStore(accountsStore);
+    }
+    if (
       body.backup?.studentGroups &&
       typeof body.backup.studentGroups === 'object' &&
       !Array.isArray(body.backup.studentGroups)
@@ -2169,182 +1948,6 @@ async function startServer() {
       auditRecord,
       state: gardenState,
     });
-  });
-
-  app.get('/api/roles', async (req, res) => {
-    const caller = await authenticateRequest(req);
-    if (!caller) {
-      res.status(401).json({error: 'Autentikasi diperlukan.'});
-      return;
-    }
-    if (caller.role !== 'admin') {
-      res.json({currentUser: caller});
-      return;
-    }
-    res.json({
-      currentUser: caller,
-      userRoles: Object.values(rbacStore.userRoles),
-      invites: Object.values(rbacStore.invites),
-    });
-  });
-
-  app.post('/api/roles/invite', async (req, res) => {
-    const caller = await authenticateRequest(req);
-    if (!caller) {
-      res.status(401).json({error: 'Autentikasi diperlukan.'});
-      return;
-    }
-    if (caller.role !== 'admin') {
-      res.status(403).json({error: 'Hanya Admin Sistem yang dapat mengatur hak akses.'});
-      return;
-    }
-
-    const body = req.body as {
-      email?: string;
-      displayName?: string;
-      role?: string;
-      jabatan?: string;
-      groupId?: string;
-    };
-    const email = String(body?.email || '').trim().toLowerCase();
-    const displayName = String(body?.displayName || '').trim().slice(0, 120);
-    const jabatan = String(body?.jabatan || '').trim().slice(0, 120);
-    if (!/^[^\s@/\\]+@[^\s@/\\]+\.[^\s@/\\]+$/.test(email) || email.length > 160) {
-      res.status(400).json({error: 'Format email Google tidak valid.'});
-      return;
-    }
-    if (!isValidUserRole(body?.role)) {
-      res.status(400).json({error: 'Peran RBAC tidak valid.'});
-      return;
-    }
-    if (!displayName) {
-      res.status(400).json({error: 'Nama pengguna wajib diisi.'});
-      return;
-    }
-
-    const resolvedRole: UserRole = email === BOOTSTRAP_ADMIN_EMAIL ? 'admin' : body.role;
-    const resolvedGroup =
-      resolvedRole === 'siswa' ? normalizeGardenGroup(body.groupId) : undefined;
-
-    const nowIso = new Date().toISOString();
-    rbacStore.invites[email] = {
-      email,
-      displayName,
-      role: resolvedRole,
-      ...(jabatan ? {jabatan} : {}),
-      ...(resolvedGroup ? {groupId: resolvedGroup} : {}),
-      assignedByUid: caller.uid,
-      createdAt: rbacStore.invites[email]?.createdAt || nowIso,
-      updatedAt: nowIso,
-    };
-    saveRbacStore(rbacStore);
-
-    appendAuditLog({
-      actorUid: caller.uid,
-      actorUsername: caller.username,
-      actorName: caller.displayName,
-      actorRole: caller.role,
-      action: 'ROLE_INVITE_UPSERT',
-      category: 'rbac',
-      target: email,
-      summary: `Menetapkan peran ${resolvedRole} untuk email Google ${email}${
-        resolvedGroup ? ` (${resolvedGroup})` : ''
-      }.`,
-    });
-
-    res.json({invite: rbacStore.invites[email]});
-  });
-
-  app.post('/api/roles/assign', async (req, res) => {
-    const caller = await authenticateRequest(req);
-    if (!caller) {
-      res.status(401).json({error: 'Autentikasi diperlukan.'});
-      return;
-    }
-    if (caller.role !== 'admin') {
-      res.status(403).json({error: 'Hanya Admin Sistem yang dapat mengubah peran pengguna.'});
-      return;
-    }
-
-    const body = req.body as {
-      uid?: string;
-      role?: string;
-      displayName?: string;
-      jabatan?: string;
-      groupId?: string;
-    };
-    const targetUid = String(body?.uid || '').trim();
-    if (!targetUid || !rbacStore.userRoles[targetUid]) {
-      res.status(404).json({error: 'Pengguna tidak ditemukan.'});
-      return;
-    }
-    if (!isValidUserRole(body?.role)) {
-      res.status(400).json({error: 'Peran RBAC tidak valid.'});
-      return;
-    }
-    if (targetUid === caller.uid && body.role !== 'admin') {
-      res.status(400).json({error: 'Admin tidak dapat menurunkan perannya sendiri.'});
-      return;
-    }
-
-    const current = rbacStore.userRoles[targetUid];
-    const resolvedGroup =
-      body.role === 'siswa'
-        ? normalizeGardenGroup(body.groupId || studentGroupsMap[targetUid] || current.groupId)
-        : undefined;
-    rbacStore.userRoles[targetUid] = {
-      ...current,
-      role: body.role,
-      ...(body.displayName ? {displayName: String(body.displayName).trim().slice(0, 120)} : {}),
-      ...(body.jabatan !== undefined ? {jabatan: String(body.jabatan).trim().slice(0, 120)} : {}),
-      ...(resolvedGroup ? {groupId: resolvedGroup} : {}),
-      assignedByUid: caller.uid,
-      updatedAt: new Date().toISOString(),
-    };
-    saveRbacStore(rbacStore);
-
-    appendAuditLog({
-      actorUid: caller.uid,
-      actorUsername: caller.username,
-      actorName: caller.displayName,
-      actorRole: caller.role,
-      action: 'ROLE_ASSIGNED',
-      category: 'rbac',
-      target: targetUid,
-      summary: `Mengubah peran ${current.displayName} menjadi ${body.role}.`,
-    });
-
-    res.json({userRole: rbacStore.userRoles[targetUid]});
-  });
-
-  app.delete('/api/roles/invite', async (req, res) => {
-    const caller = await authenticateRequest(req);
-    if (!caller) {
-      res.status(401).json({error: 'Autentikasi diperlukan.'});
-      return;
-    }
-    if (caller.role !== 'admin') {
-      res.status(403).json({error: 'Hanya Admin Sistem yang dapat menghapus undangan peran.'});
-      return;
-    }
-    const email = String(req.query.email || '').trim().toLowerCase();
-    if (!email) {
-      res.status(400).json({error: 'Email diperlukan.'});
-      return;
-    }
-    delete rbacStore.invites[email];
-    saveRbacStore(rbacStore);
-    appendAuditLog({
-      actorUid: caller.uid,
-      actorUsername: caller.username,
-      actorName: caller.displayName,
-      actorRole: caller.role,
-      action: 'ROLE_INVITE_DELETED',
-      category: 'rbac',
-      target: email,
-      summary: `Menghapus undangan peran untuk email ${email}.`,
-    });
-    res.json({ok: true});
   });
 
   const httpServer = http.createServer(app);

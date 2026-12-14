@@ -92,7 +92,7 @@ export interface RoleInviteRecord {
   updatedAt: string;
 }
 
-export type AuthMode = 'google' | 'password';
+export type AuthMode = 'password';
 
 export interface LocalAuthUser {
   uid: string;
@@ -326,7 +326,7 @@ export interface StudentGroupDirectoryEntry {
   jabatan?: string;
   groupId: string;
   picketDay?: PicketDay;
-  source: 'local' | 'google' | 'roster';
+  source: 'local' | 'env' | 'roster';
   accountActive?: boolean;
   totalJournals?: number;
   todayLogged?: boolean;

@@ -28,7 +28,6 @@ interface LoginPageProps {
     passwords: Record<UserRole, string>,
     membersPassword?: string,
   ) => Promise<void>;
-  onSignInGoogle: () => Promise<void>;
 }
 
 const ROLE_DEFAULT_USERNAMES: Record<UserRole, string> = {
@@ -48,10 +47,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onClearAuthError,
   onLoginWithPassword,
   onSetupInitialPasswords,
-  onSignInGoogle,
 }) => {
-  const backendAvailable = authStatus.backendAvailable !== false;
-  const needsSetup = backendAvailable && !authStatus.hasAccountsConfigured;
+  const needsSetup = !authStatus.hasAccountsConfigured;
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -138,7 +135,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         membersPassword.length >= 6 ? membersPassword : undefined,
       );
       setSetupDoneNotice(
-        `5 akun peran utama dan seluruh ${OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa (Senin–Jumat) berhasil diaktifkan! Setiap siswa kini dapat login memakai username masing-masing.`,
+        `5 akun peran utama dan seluruh ${OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa (Senin–Jumat) berhasil disimpan di database! Silakan login memakai username masing-masing.`,
       );
       setSetupPasswords({admin: '', pembina: '', wakasek: '', kepsek: '', siswa: ''});
       setMembersPassword('');
@@ -200,7 +197,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 Akses Terkendali Berbasis Peran
               </div>
               <p>
-                Setiap pengguna—termasuk seluruh {OFFICIAL_IRMA_MEMBERS.length} anggota siswa piket Senin–Jumat—masuk menggunakan kredensial akun masing-masing sesuai pembagian kewenangan administrasi teknis, operasional kebun, pencatatan kelompok, dan pengawasan sekolah.
+                Setiap pengguna—termasuk seluruh {OFFICIAL_IRMA_MEMBERS.length} anggota siswa piket Senin–Jumat—masuk menggunakan username &amp; password masing-masing dari database aplikasi sesuai pembagian kewenangan administrasi teknis, operasional kebun, pencatatan kelompok, dan pengawasan sekolah.
               </p>
             </div>
           </div>
@@ -224,7 +221,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           {activeError && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{activeError}</span>
+              <span className="leading-relaxed">{activeError}</span>
             </div>
           )}
 
@@ -233,13 +230,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <div className="border-b border-slate-100 pb-4">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
                   <KeyRound className="w-4 h-4" aria-hidden="true" />
-                  Aktivasi Awal Keamanan Akun (Sekali Pakai)
+                  Aktivasi Awal Akun Database (Sekali Pakai)
                 </div>
                 <h2 className="mt-1 font-display text-xl font-bold text-slate-900">
                   Buat Password 5 Akun Peran &amp; {OFFICIAL_IRMA_MEMBERS.length} Anggota Siswa
                 </h2>
                 <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  Tetapkan kata sandi masing-masing (minimal 6 karakter). Seluruh {OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa piket (Senin–Jumat) akan ikut dibuat otomatis saat aktivasi ini disimpan.
+                  Tetapkan kata sandi masing-masing (minimal 6 karakter). Seluruh {OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa piket (Senin–Jumat) akan otomatis disimpan ke database saat aktivasi ini disimpan.
                 </p>
               </div>
 
@@ -362,21 +359,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   : `Simpan & Aktifkan 5 Peran + ${OFFICIAL_IRMA_MEMBERS.length} Akun Siswa`}
               </button>
             </form>
-          ) : !backendAvailable ? (
-            <div className="space-y-4">
-              <div className="border-b border-slate-100 pb-4">
-                <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-                  Masuk ke Aplikasi KEMAS
-                </h2>
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  Gunakan akun Google sekolah atau akun Google terdaftar untuk mengakses dashboard, jurnal, dan laporan Kebun IRMA.
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 leading-relaxed">
-                <strong>Mode Hosting Cloud Statis Terdeteksi:</strong> Server login username/password lokal (<code className="font-mono">/api/*</code>) tidak aktif pada deployment statis (Cloudflare/Pages). Silakan masuk langsung menggunakan <strong>Akun Google</strong> di bawah ini (seluruh data disinkronkan melalui Firebase Firestore).
-              </div>
-            </div>
           ) : (
             <div className="space-y-4">
               <form onSubmit={handleLoginSubmit} className="space-y-4">
@@ -385,7 +367,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     Masuk ke Aplikasi KEMAS
                   </h2>
                   <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                    Masukkan username dan password akun Anda, atau masuk menggunakan akun Google yang terdaftar.
+                    Masukkan username dan password akun Anda yang terdaftar di database aplikasi.
                   </p>
                 </div>
 
@@ -435,7 +417,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 transition-colors min-h-[46px] cursor-pointer"
                 >
                   <Lock className="w-4 h-4" aria-hidden="true" />
-                  {submitting ? 'Memverifikasi Akun...' : 'Masuk dengan Username & Password'}
+                  {submitting ? 'Memverifikasi Akun...' : 'Masuk ke Aplikasi'}
                 </button>
               </form>
 
@@ -553,21 +535,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
             </div>
           )}
-
-          <div className="relative flex items-center py-1">
-            <div className="flex-grow border-t border-slate-200" />
-            <span className="shrink-0 px-3 text-xs text-slate-400">atau masuk melalui Google</span>
-            <div className="flex-grow border-t border-slate-200" />
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void onSignInGoogle()}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors min-h-[44px] cursor-pointer"
-          >
-            <LogIn className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-            Masuk dengan Akun Google
-          </button>
         </section>
       </div>
     </div>

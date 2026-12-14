@@ -7,7 +7,6 @@ import {
   Eye,
   FileText,
   LayoutDashboard,
-  LogIn,
   MapPin,
   NotebookPen,
   ShieldCheck,
@@ -62,9 +61,7 @@ const NAV_ITEMS: {
 export default function App() {
   const {
     state,
-    user,
     localUser,
-    authMode,
     isAuthenticated,
     activeUsername,
     activeDisplayName,
@@ -76,8 +73,6 @@ export default function App() {
     roleLoading,
     authError,
     clearAuthError,
-    userRolesList,
-    roleInvitesList,
     localAccountsList,
     auditLogs,
     supervisorNotes,
@@ -98,11 +93,7 @@ export default function App() {
     upsertLocalAccount,
     deleteLocalAccount,
     provisionAllMemberAccounts,
-    signIn,
     signOut,
-    inviteUserRole,
-    updateUserRole,
-    removeRoleInvite,
     addJournal,
     editJournal,
     deleteJournal,
@@ -198,7 +189,6 @@ export default function App() {
           onClearAuthError={clearAuthError}
           onLoginWithPassword={loginWithPassword}
           onSetupInitialPasswords={setupInitialPasswords}
-          onSignInGoogle={signIn}
         />
         <PlantPassportModal
           plant={passportPlant}
@@ -291,7 +281,7 @@ export default function App() {
               </span>
               Catat Jurnal
             </button>
-          ) : isAuthenticated ? (
+          ) : (
             <button
               type="button"
               onClick={() => setAccessModalOpen(true)}
@@ -299,15 +289,6 @@ export default function App() {
             >
               <ShieldCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
               {userRole ? ROLE_DEFINITIONS[userRole].shortLabel : 'Akun'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void signIn()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" aria-hidden="true" />
-              Masuk Akun
             </button>
           )}
         </div>
@@ -329,7 +310,6 @@ export default function App() {
         authLoading={authLoading}
         roleLoading={roleLoading}
         onOpenAccessModal={() => setAccessModalOpen(true)}
-        onSignIn={() => void signIn()}
       />
 
       {/* Main Content Container */}
@@ -552,9 +532,7 @@ export default function App() {
       <RbacAccessModal
         open={accessModalOpen}
         onClose={() => setAccessModalOpen(false)}
-        user={user}
         localUser={localUser}
-        authMode={authMode}
         isAuthenticated={isAuthenticated}
         activeDisplayName={activeDisplayName}
         activeUsername={activeUsername}
@@ -563,16 +541,10 @@ export default function App() {
         permissions={permissions}
         authLoading={authLoading}
         roleLoading={roleLoading}
-        userRolesList={userRolesList}
-        roleInvitesList={roleInvitesList}
         localAccountsList={localAccountsList}
         auditLogs={auditLogs}
         studentGroupsList={studentGroupsList}
-        onSignIn={signIn}
         onSignOut={signOut}
-        onInviteUserRole={inviteUserRole}
-        onUpdateUserRole={updateUserRole}
-        onRemoveRoleInvite={removeRoleInvite}
         onUpsertLocalAccount={upsertLocalAccount}
         onDeleteLocalAccount={deleteLocalAccount}
         onProvisionMemberAccounts={provisionAllMemberAccounts}

@@ -6,8 +6,6 @@ import type {
   UserRole,
 } from '../types/garden';
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'kangdedecms@gmail.com';
-
 export const ALL_USER_ROLES: UserRole[] = [
   'admin',
   'pembina',
