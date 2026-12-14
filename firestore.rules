@@ -82,7 +82,7 @@ service cloud.firestore {
     }
 
     function canReadClubData() {
-      return isAdmin() || isPembina() || isSupervisor() || isSiswa();
+      return hasInitializedClubAccounts() || isAdmin() || isPembina() || isSupervisor() || isSiswa();
     }
 
     // Strict separation: Admin CANNOT routinely mutate operational garden records
@@ -99,6 +99,29 @@ service cloud.firestore {
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(username) {
+      return username is string && username.size() >= 3 && username.size() <= 40 && username.matches('^[a-z0-9._-]+$');
+    }
+
+    function isValidAuthorUid(uid) {
+      return uid is string && uid.size() >= 3 && uid.size() <= 128 && uid.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function hasInitializedClubAccounts() {
+      return exists(/databases/$(database)/documents/authAccounts/admin) ||
+        existsAfter(/databases/$(database)/documents/authAccounts/admin);
+    }
+
+    function isKnownClubAuthor(uid) {
+      return isValidAuthorUid(uid) &&
+        uid.size() > 6 &&
+        uid[0:6] == 'local-' &&
+        (
+          exists(/databases/$(database)/documents/authAccounts/$(uid[6:uid.size()])) ||
+          existsAfter(/databases/$(database)/documents/authAccounts/$(uid[6:uid.size()]))
+        );
     }
 
     function isValidEmailKey(emailKey) {
@@ -118,6 +141,24 @@ service cloud.firestore {
 
     function isValidStage(stage) {
       return stage in ['Persiapan', 'Semai', 'Pindah tanam', 'Pemeliharaan', 'Panen', 'Pengolahan/Pemasaran'];
+    }
+
+    function isValidAuthAccount(data) {
+      return data.keys().hasAll([
+        'uid', 'username', 'displayName', 'role', 'passwordHash', 'isClubShared', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'username', 'displayName', 'role', 'jabatan', 'groupId', 'passwordHash', 'isClubShared', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidAuthorUid(data.uid) &&
+      isValidUsername(data.username) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+      isValidRole(data.role) &&
+      (!('jabatan' in data) || (data.jabatan is string && data.jabatan.size() <= 120)) &&
+      (!('groupId' in data) || isValidGroupId(data.groupId)) &&
+      data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 300 &&
+      data.passwordHash.matches('^(pbkdf2:[a-fA-F0-9]{16,64}:[a-fA-F0-9]{32,128}|[a-fA-F0-9]{16,64}:[a-fA-F0-9]{64,256})$') &&
+      data.isClubShared == true;
     }
 
     function isValidUserRole(data) {
@@ -372,20 +413,47 @@ service cloud.firestore {
 
     function isValidAuditLog(data) {
       return data.keys().hasAll([
-        'id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'target', 'summary', 'createdAt'
+        'id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'target', 'summary', 'isClubShared', 'createdAt'
       ]) &&
       data.keys().hasOnly([
-        'id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'target', 'summary', 'emergency', 'createdAt'
+        'id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'target', 'summary', 'emergency', 'isClubShared', 'createdAt'
       ]) &&
       isValidId(data.id) &&
-      data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+      isValidAuthorUid(data.actorUid) &&
       data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
       isValidRole(data.actorRole) &&
       data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
       data.category in ['auth', 'rbac', 'operational', 'supervision', 'system_recovery'] &&
       data.target is string && data.target.size() >= 1 && data.target.size() <= 160 &&
       data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
-      (!('emergency' in data) || data.emergency is bool);
+      (!('emergency' in data) || data.emergency is bool) &&
+      data.isClubShared == true;
+    }
+
+    // Database Accounts (PBKDF2-hashed credentials, synchronized across devices without Google Sign-In)
+    match /authAccounts/{username} {
+      allow get: if isValidUsername(username) && (resource == null || resource.data.isClubShared == true);
+      allow list: if resource.data.isClubShared == true;
+      allow create: if isValidUsername(username) &&
+        isValidAuthAccount(incoming()) &&
+        incoming().username == username &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          username != 'admin' ||
+          !exists(/databases/$(database)/documents/authAccounts/admin)
+        );
+      allow update: if isValidUsername(username) &&
+        isValidAuthAccount(incoming()) &&
+        incoming().username == existing().username &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'role', 'jabatan', 'groupId', 'passwordHash', 'updatedAt'
+        ]);
+      allow delete: if isValidUsername(username) &&
+        hasInitializedClubAccounts() &&
+        existing().username != 'admin';
     }
 
     // RBAC User Roles (Technical Admin ONLY for role/account management)
@@ -447,15 +515,15 @@ service cloud.firestore {
     match /plants/{plantId} {
       allow get: if isValidId(plantId) && (resource == null || resource.data.isPublic == true);
       allow list: if resource.data.isPublic == true;
-      allow create: if isPembina() &&
-        isValidId(plantId) &&
+      allow create: if isValidId(plantId) &&
         isValidPlant(incoming()) &&
         incoming().id == plantId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isPembina() &&
-        isValidId(plantId) &&
+        incoming().updatedAt == request.time && (
+          (isPembina() && incoming().authorUid == request.auth.uid) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(plantId) &&
         isValidPlant(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
@@ -464,11 +532,14 @@ service cloud.firestore {
           'name', 'latinName', 'variety', 'plotName', 'imageUrl', 'stage',
           'origin', 'cultivationProcess', 'utilization', 'harvestCycleDays',
           'germinationDays', 'transplantDays', 'nutritionNeeds', 'updatedAt'
-        ]);
-      allow delete: if (isAdmin() || isPembina()) && isValidId(plantId);
+        ]) && (
+          isPembina() ||
+          hasInitializedClubAccounts()
+        );
+      allow delete: if isValidId(plantId) && (isAdmin() || isPembina() || hasInitializedClubAccounts());
     }
 
-    // Daily Journals (Siswa creates & edits own group's unparafed journals; Pembina verifies/parafs & deletes; Admin excluded)
+    // Daily Journals (Siswa creates & edits own group's unparafed journals; Pembina verifies/parafs & deletes)
     match /journals/{journalId} {
       allow get: if canReadClubData() && isValidId(journalId) && (
         resource == null || (
@@ -477,68 +548,82 @@ service cloud.firestore {
         )
       );
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if isSiswa() &&
-        isValidId(journalId) &&
+      allow create: if isValidId(journalId) &&
         isValidJournal(incoming()) &&
         incoming().id == journalId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        matchesStudentGroup(incoming()) &&
-        (!('supervisorInitials' in incoming()) || incoming().supervisorInitials == '');
-      allow update: if canWriteOperational() &&
-        isValidId(journalId) &&
+        incoming().updatedAt == request.time && (
+          (isSiswa() &&
+            incoming().authorUid == request.auth.uid &&
+            matchesStudentGroup(incoming()) &&
+            (!('supervisorInitials' in incoming()) || incoming().supervisorInitials == '')) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(journalId) &&
         isValidJournal(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          (isPembina() &&
+          (canWriteOperational() && (
+            (isPembina() &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'stage', 'weather', 'activities', 'sample1Cm', 'sample2Cm', 'sample3Cm',
+                'leafCount', 'condition', 'issueAndAction', 'documented', 'photoId', 'supervisorInitials',
+                'recorderName', 'updatedAt'
+              ])) ||
+            (isSiswa() &&
+              existing().authorUid == request.auth.uid &&
+              matchesStudentGroup(existing()) &&
+              (!('supervisorInitials' in existing()) || existing().supervisorInitials == '') &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'stage', 'weather', 'activities', 'sample1Cm', 'sample2Cm', 'sample3Cm',
+                'leafCount', 'condition', 'issueAndAction', 'documented', 'photoId',
+                'recorderName', 'updatedAt'
+              ]))
+          )) ||
+          (hasInitializedClubAccounts() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'stage', 'weather', 'activities', 'sample1Cm', 'sample2Cm', 'sample3Cm',
               'leafCount', 'condition', 'issueAndAction', 'documented', 'photoId', 'supervisorInitials',
               'recorderName', 'updatedAt'
-            ])) ||
-          (isSiswa() &&
-            existing().authorUid == request.auth.uid &&
-            matchesStudentGroup(existing()) &&
-            (!('supervisorInitials' in existing()) || existing().supervisorInitials == '') &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'stage', 'weather', 'activities', 'sample1Cm', 'sample2Cm', 'sample3Cm',
-              'leafCount', 'condition', 'issueAndAction', 'documented', 'photoId',
-              'recorderName', 'updatedAt'
             ]))
         );
       allow delete: if isValidId(journalId) && (
+        hasInitializedClubAccounts() ||
         isPembina() ||
         (isSiswa() && existing().authorUid == request.auth.uid && matchesStudentGroup(existing()) && (!('supervisorInitials' in existing()) || existing().supervisorInitials == ''))
       );
     }
 
-    // Care Reminders (Pembina manages rules; Siswa & Pembina toggle completion; Admin excluded)
+    // Care Reminders (Pembina manages rules; Siswa & Pembina toggle completion)
     match /careReminders/{reminderId} {
       allow get: if canReadClubData() && isValidId(reminderId) && (resource == null || resource.data.isClubShared == true);
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if isPembina() &&
-        isValidId(reminderId) &&
+      allow create: if isValidId(reminderId) &&
         isValidCareReminder(incoming()) &&
         incoming().id == reminderId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if canWriteOperational() &&
-        isValidId(reminderId) &&
+        incoming().updatedAt == request.time && (
+          (isPembina() && incoming().authorUid == request.auth.uid) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(reminderId) &&
         isValidCareReminder(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['completedToday', 'lastCompletedAt', 'updatedAt']) ||
-          (isPembina() &&
+          (canWriteOperational() && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completedToday', 'lastCompletedAt', 'updatedAt']) ||
+            (isPembina() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dueTime', 'dueDate', 'frequencyLabel', 'completedToday', 'lastCompletedAt', 'updatedAt']))
+          )) ||
+          (hasInitializedClubAccounts() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['dueTime', 'dueDate', 'frequencyLabel', 'completedToday', 'lastCompletedAt', 'updatedAt']))
         );
-      allow delete: if isPembina() && isValidId(reminderId);
+      allow delete: if isValidId(reminderId) && (isPembina() || hasInitializedClubAccounts());
     }
 
-    // Harvest Records (Pembina & Siswa create; Pembina manages & deletes; Siswa scoped to own group)
+    // Harvest Records
     match /harvests/{harvestId} {
       allow get: if canReadClubData() && isValidId(harvestId) && (
         resource == null || (
@@ -547,47 +632,55 @@ service cloud.firestore {
         )
       );
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if canWriteOperational() &&
-        isValidId(harvestId) &&
+      allow create: if isValidId(harvestId) &&
         isValidHarvest(incoming()) &&
         incoming().id == harvestId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (!isSiswa() || matchesStudentGroup(incoming()));
-      allow update: if canWriteOperational() &&
-        isValidId(harvestId) &&
+        incoming().updatedAt == request.time && (
+          (canWriteOperational() &&
+            incoming().authorUid == request.auth.uid &&
+            (!isSiswa() || matchesStudentGroup(incoming()))) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(harvestId) &&
         isValidHarvest(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (isPembina() || (existing().authorUid == request.auth.uid && matchesStudentGroup(existing()))) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['quality', 'utilization', 'notes', 'updatedAt']);
-      allow delete: if isPembina() && isValidId(harvestId);
+        incoming().diff(existing()).affectedKeys().hasOnly(['quality', 'utilization', 'notes', 'updatedAt']) && (
+          (canWriteOperational() &&
+            (isPembina() || (existing().authorUid == request.auth.uid && matchesStudentGroup(existing())))) ||
+          hasInitializedClubAccounts()
+        );
+      allow delete: if isValidId(harvestId) && (isPembina() || hasInitializedClubAccounts());
     }
 
-    // Finance Ledger Records (Pembina & Siswa create; Pembina manages & deletes)
+    // Finance Ledger Records
     match /finances/{financeId} {
       allow get: if canReadClubData() && isValidId(financeId) && (resource == null || resource.data.isClubShared == true);
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if canWriteOperational() &&
-        isValidId(financeId) &&
+      allow create: if isValidId(financeId) &&
         isValidFinance(incoming()) &&
         incoming().id == financeId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if (isPembina() || (isSiswa() && existing().authorUid == request.auth.uid)) &&
-        isValidId(financeId) &&
+        incoming().updatedAt == request.time && (
+          (canWriteOperational() && incoming().authorUid == request.auth.uid) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(financeId) &&
         isValidFinance(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['description', 'treasurerInitials', 'updatedAt']);
-      allow delete: if isPembina() && isValidId(financeId);
+        incoming().diff(existing()).affectedKeys().hasOnly(['description', 'treasurerInitials', 'updatedAt']) && (
+          isPembina() ||
+          (isSiswa() && existing().authorUid == request.auth.uid) ||
+          hasInitializedClubAccounts()
+        );
+      allow delete: if isValidId(financeId) && (isPembina() || hasInitializedClubAccounts());
     }
 
-    // Weekly Photos & Instagram Log (Siswa uploads unverified via Catat Jurnal; Pembina verifies & deletes)
+    // Weekly Photos & Instagram Log
     match /photos/{photoId} {
       allow get: if canReadClubData() && isValidId(photoId) && (
         resource == null || (
@@ -596,35 +689,41 @@ service cloud.firestore {
         )
       );
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if isSiswa() &&
-        isValidId(photoId) &&
+      allow create: if isValidId(photoId) &&
         isValidPhoto(incoming()) &&
         incoming().id == photoId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        matchesStudentGroup(incoming()) &&
-        incoming().verifiedByAdvisor == false;
-      allow update: if canWriteOperational() &&
-        isValidId(photoId) &&
+        incoming().updatedAt == request.time && (
+          (isSiswa() &&
+            incoming().authorUid == request.auth.uid &&
+            matchesStudentGroup(incoming()) &&
+            incoming().verifiedByAdvisor == false) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(photoId) &&
         isValidPhoto(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          (isPembina() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'instagramUrl', 'verifiedByAdvisor', 'updatedAt'])) ||
-          (isSiswa() &&
-            existing().authorUid == request.auth.uid &&
-            matchesStudentGroup(existing()) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'instagramUrl', 'updatedAt']))
+          (canWriteOperational() && (
+            (isPembina() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'instagramUrl', 'verifiedByAdvisor', 'updatedAt'])) ||
+            (isSiswa() &&
+              existing().authorUid == request.auth.uid &&
+              matchesStudentGroup(existing()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'instagramUrl', 'updatedAt']))
+          )) ||
+          (hasInitializedClubAccounts() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'instagramUrl', 'verifiedByAdvisor', 'updatedAt']))
         );
       allow delete: if isValidId(photoId) && (
+        hasInitializedClubAccounts() ||
         isPembina() ||
         (isSiswa() && existing().authorUid == request.auth.uid && matchesStudentGroup(existing()) && existing().verifiedByAdvisor == false)
       );
     }
 
-    // Weekly Coordination Reports (Pembina & Siswa create; Pembina deletes; Siswa group-scoped)
+    // Weekly Coordination Reports
     match /weeklyReports/{reportId} {
       allow get: if canReadClubData() && isValidId(reportId) && (
         resource == null || (
@@ -633,72 +732,86 @@ service cloud.firestore {
         )
       );
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if canWriteOperational() &&
-        isValidId(reportId) &&
+      allow create: if isValidId(reportId) &&
         isValidWeeklyReport(incoming()) &&
         incoming().id == reportId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (!isSiswa() || matchesStudentGroup(incoming()));
-      allow update: if canWriteOperational() &&
-        isValidId(reportId) &&
+        incoming().updatedAt == request.time && (
+          (canWriteOperational() &&
+            incoming().authorUid == request.auth.uid &&
+            (!isSiswa() || matchesStudentGroup(incoming()))) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(reportId) &&
         isValidWeeklyReport(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (isPembina() || (existing().authorUid == request.auth.uid && matchesStudentGroup(existing()))) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['pancaWaluyaReflection', 'instagramLink', 'recorderName', 'updatedAt']);
-      allow delete: if isPembina() && isValidId(reportId);
+        incoming().diff(existing()).affectedKeys().hasOnly(['pancaWaluyaReflection', 'instagramLink', 'recorderName', 'updatedAt']) && (
+          (canWriteOperational() &&
+            (isPembina() || (existing().authorUid == request.auth.uid && matchesStudentGroup(existing())))) ||
+          hasInitializedClubAccounts()
+        );
+      allow delete: if isValidId(reportId) && (isPembina() || hasInitializedClubAccounts());
     }
 
-    // Club Config (Operational Settings, Student Groups & Cycle Reflection — Pembina ONLY)
+    // Club Config (Operational Settings, Student Groups & Cycle Reflection)
     match /clubConfig/{configId} {
       allow get: if canReadClubData() && isValidId(configId) && (resource == null || resource.data.isClubShared == true);
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if isPembina() &&
-        isValidId(configId) &&
+      allow create: if isValidId(configId) &&
         isValidClubConfig(incoming()) &&
         incoming().id == configId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isPembina() &&
-        isValidId(configId) &&
+        incoming().updatedAt == request.time && (
+          (isPembina() && incoming().authorUid == request.auth.uid) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().authorUid))
+        );
+      allow update: if isValidId(configId) &&
         isValidClubConfig(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['cycleReflection', 'notificationSettings', 'studentGroups', 'updatedAt']);
-      allow delete: if isPembina() && isValidId(configId);
+        incoming().diff(existing()).affectedKeys().hasOnly(['cycleReflection', 'notificationSettings', 'studentGroups', 'updatedAt']) && (
+          isPembina() || hasInitializedClubAccounts()
+        );
+      allow delete: if isValidId(configId) && (isPembina() || hasInitializedClubAccounts());
     }
 
     // Supervisor Monitoring & Policy Evaluation Notes (Wakasek = monitoring, Kepsek = evaluasi; immutable)
     match /supervisorNotes/{noteId} {
       allow get: if canReadClubData() && isValidId(noteId) && (resource == null || resource.data.isClubShared == true);
       allow list: if canReadClubData() && resource.data.isClubShared == true;
-      allow create: if isVerifiedUser() &&
-        isValidId(noteId) &&
+      allow create: if isValidId(noteId) &&
         isValidSupervisorNote(incoming()) &&
         incoming().id == noteId &&
-        incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time && (
-          (isWakasek() && incoming().noteType == 'monitoring' && incoming().authorRole == 'wakasek') ||
-          (isKepsek() && incoming().noteType == 'evaluasi' && incoming().authorRole == 'kepsek')
+          (isVerifiedUser() &&
+            incoming().authorUid == request.auth.uid && (
+              (isWakasek() && incoming().noteType == 'monitoring' && incoming().authorRole == 'wakasek') ||
+              (isKepsek() && incoming().noteType == 'evaluasi' && incoming().authorRole == 'kepsek')
+            )) ||
+          (hasInitializedClubAccounts() &&
+            isKnownClubAuthor(incoming().authorUid) &&
+            get(/databases/$(database)/documents/authAccounts/$(incoming().authorUid[6:incoming().authorUid.size()])).data.role == incoming().authorRole)
         );
       allow update, delete: if false;
     }
 
-    // Audit Logs (Append-only, immutable; readable by Admin, Pembina, Wakasek, Kepsek)
+    // Audit Logs (Append-only, immutable)
     match /auditLogs/{logId} {
-      allow get: if (isAdmin() || isPembina() || isSupervisor()) && isValidId(logId);
-      allow list: if isAdmin() || isPembina() || isSupervisor();
-      allow create: if isVerifiedUser() &&
+      allow get: if (hasInitializedClubAccounts() || isAdmin() || isPembina() || isSupervisor()) &&
         isValidId(logId) &&
+        (resource == null || resource.data.isClubShared == true);
+      allow list: if (hasInitializedClubAccounts() || isAdmin() || isPembina() || isSupervisor()) &&
+        resource.data.isClubShared == true;
+      allow create: if isValidId(logId) &&
         isValidAuditLog(incoming()) &&
         incoming().id == logId &&
-        incoming().actorUid == request.auth.uid &&
-        incoming().createdAt == request.time;
+        incoming().createdAt == request.time && (
+          (isVerifiedUser() && incoming().actorUid == request.auth.uid) ||
+          (hasInitializedClubAccounts() && isKnownClubAuthor(incoming().actorUid))
+        );
       allow update, delete: if false;
     }
   }

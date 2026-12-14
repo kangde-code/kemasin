@@ -979,6 +979,13 @@ async function startServer() {
     res.json(getAuthStatusSnapshot());
   });
 
+  app.get('/api/auth/accounts-snapshot', (_req, res) => {
+    res.json({
+      accounts: accountsStore.accounts,
+      studentGroups: studentGroupsMap,
+    });
+  });
+
   app.post('/api/auth/setup', (req, res) => {
     const status = getAuthStatusSnapshot();
     if (status.hasAccountsConfigured) {

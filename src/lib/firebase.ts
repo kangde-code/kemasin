@@ -42,15 +42,24 @@ export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
+  authInfo: {
+    userId?: string | null;
+    isAnonymous?: boolean | null;
+  };
 }
 
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
+  userId?: string | null,
 ): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: userId ?? null,
+      isAnonymous: false,
+    },
     operationType,
     path,
   };

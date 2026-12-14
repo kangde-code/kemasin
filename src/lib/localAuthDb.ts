@@ -325,6 +325,52 @@ export function exportBrowserAccountsSnapshot(): {
   };
 }
 
+export function mergeFirestoreAccountsIntoBrowser(
+  remoteAccounts: Record<string, BrowserAccountRecord>,
+  remoteGroups: Record<string, string>,
+): AuthStatus {
+  const nextAccounts: Record<string, BrowserAccountRecord> = {};
+  for (const [key, acc] of Object.entries(remoteAccounts)) {
+    if (!acc || typeof acc !== 'object') continue;
+    const uname = String(acc.username || key).trim().toLowerCase();
+    if (!USERNAME_REGEX.test(uname) || !isValidUserRole(acc.role) || !acc.passwordHash) {
+      continue;
+    }
+    nextAccounts[uname] = {
+      uid: String(acc.uid || `local-${uname}`),
+      username: uname,
+      displayName: String(acc.displayName || uname).slice(0, 120),
+      role: acc.role,
+      ...(acc.jabatan ? {jabatan: String(acc.jabatan).slice(0, 120)} : {}),
+      ...(acc.role === 'siswa' ? {groupId: normalizeGardenGroup(acc.groupId)} : {}),
+      passwordHash: String(acc.passwordHash),
+      createdAt: String(acc.createdAt || new Date().toISOString()),
+      updatedAt: String(acc.updatedAt || new Date().toISOString()),
+    };
+  }
+  if (Object.keys(nextAccounts).length > 0) {
+    saveAccountsMap(nextAccounts);
+  }
+
+  const existingGroups = loadGroupsMap();
+  const mergedGroups: Record<string, string> = {...existingGroups};
+  for (const [k, v] of Object.entries(remoteGroups)) {
+    if (isValidGardenGroup(v)) {
+      mergedGroups[k.trim().toLowerCase()] = v;
+    }
+  }
+  for (const acc of Object.values(nextAccounts)) {
+    if (acc.role === 'siswa' && acc.groupId && !mergedGroups[acc.username]) {
+      mergedGroups[acc.username] = acc.groupId;
+    }
+  }
+  if (Object.keys(mergedGroups).length > 0) {
+    saveGroupsMap(mergedGroups);
+  }
+
+  return getBrowserAuthStatus();
+}
+
 function resolveGroupForBrowserAccount(params: {
   role: UserRole;
   username?: string;

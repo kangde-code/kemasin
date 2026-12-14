@@ -83,6 +83,7 @@ export default function App() {
     isSyncing,
     lastSyncMessage,
     syncNow,
+    syncAuthFromDatabase,
     fetchAuditLogs,
     addSupervisorNote,
     assignStudentGroup,
@@ -191,6 +192,7 @@ export default function App() {
           onLoginWithPassword={loginWithPassword}
           onSetupInitialPasswords={setupInitialPasswords}
           onRestoreFromBackup={restoreFromLoginBackup}
+          onSyncDatabase={syncAuthFromDatabase}
         />
         <PlantPassportModal
           plant={passportPlant}

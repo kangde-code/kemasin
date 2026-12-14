@@ -1,14 +1,16 @@
 import React, {useMemo, useState} from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Database,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
-  LogIn,
+  RefreshCw,
   Search,
   ShieldCheck,
   Sprout,
@@ -35,6 +37,7 @@ interface LoginPageProps {
     memberPasswords?: Record<string, string>,
   ) => Promise<void>;
   onRestoreFromBackup?: (backup: unknown) => Promise<number>;
+  onSyncDatabase?: () => Promise<{hasAccounts: boolean; count: number; message: string}>;
 }
 
 const ROLE_DEFAULT_USERNAMES: Record<UserRole, string> = {
@@ -55,13 +58,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginWithPassword,
   onSetupInitialPasswords,
   onRestoreFromBackup,
+  onSyncDatabase,
 }) => {
-  const needsSetup = !authStatus.hasAccountsConfigured;
+  // Always land directly on the Login form when opening the web app
+  const [activeView, setActiveView] = useState<'login' | 'setup'>('login');
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [syncingDb, setSyncingDb] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [setupDoneNotice, setSetupDoneNotice] = useState<string | null>(null);
@@ -149,12 +155,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         parsedMembersBatch.mode === 'comma' ? parsedMembersBatch.memberPasswords : undefined,
       );
       setSetupDoneNotice(
-        `5 akun peran utama dan seluruh ${OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa (Senin–Jumat) berhasil disimpan di database! Silakan login memakai username masing-masing.`,
+        `5 akun peran utama dan seluruh ${OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa (Senin–Jumat) berhasil disimpan & disinkronkan ke database! Silakan login memakai username masing-masing.`,
       );
       setSetupPasswords({admin: '', pembina: '', wakasek: '', kepsek: '', siswa: ''});
       setMembersPassword('');
       setUsername('');
       setPassword('');
+      setActiveView('login');
     } catch (err) {
       setLocalError(
         err instanceof Error ? err.message : 'Gagal mengaktifkan password awal akun.',
@@ -168,6 +175,29 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setUsername(memberUsername);
     setLocalError(null);
     onClearAuthError();
+  };
+
+  const handleSyncDatabase = async () => {
+    if (!onSyncDatabase) return;
+    setLocalError(null);
+    setSetupDoneNotice(null);
+    onClearAuthError();
+    setSyncingDb(true);
+    try {
+      const res = await onSyncDatabase();
+      if (res.hasAccounts) {
+        setSetupDoneNotice(res.message);
+        setActiveView('login');
+      } else {
+        setSetupDoneNotice(res.message);
+      }
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Gagal menyinkronkan akun dari database cloud.',
+      );
+    } finally {
+      setSyncingDb(false);
+    }
   };
 
   const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -184,6 +214,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       setSetupDoneNotice(
         `Berhasil memulihkan ${count} akun database & data kebun dari berkas backup! Silakan langsung masuk dengan username dan password Anda.`,
       );
+      setActiveView('login');
     } catch (err) {
       setLocalError(
         err instanceof Error ? err.message : 'Gagal membaca berkas backup JSON. Pastikan formatnya valid.',
@@ -262,19 +293,32 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
           )}
 
-          {needsSetup ? (
+          {activeView === 'setup' ? (
             <form onSubmit={handleSetupSubmit} className="space-y-4">
-              <div className="border-b border-slate-100 pb-4">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
-                  <KeyRound className="w-4 h-4" aria-hidden="true" />
-                  Aktivasi Awal Akun Database (Sekali Pakai)
+              <div className="border-b border-slate-100 pb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                    <KeyRound className="w-4 h-4" aria-hidden="true" />
+                    Aktivasi Awal Akun Database (Sekali Pakai)
+                  </div>
+                  <h2 className="mt-1 font-display text-xl font-bold text-slate-900">
+                    Buat Password 5 Akun Peran &amp; {OFFICIAL_IRMA_MEMBERS.length} Anggota Siswa
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                    Tetapkan kata sandi masing-masing (minimal 6 karakter). Seluruh {OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa piket (Senin–Jumat) akan otomatis disimpan ke database cloud Firestore &amp; lokal saat aktivasi ini disimpan.
+                  </p>
                 </div>
-                <h2 className="mt-1 font-display text-xl font-bold text-slate-900">
-                  Buat Password 5 Akun Peran &amp; {OFFICIAL_IRMA_MEMBERS.length} Anggota Siswa
-                </h2>
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  Tetapkan kata sandi masing-masing (minimal 6 karakter). Seluruh {OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa piket (Senin–Jumat) akan otomatis disimpan ke database saat aktivasi ini disimpan.
-                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalError(null);
+                    setActiveView('login');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 self-start cursor-pointer min-h-[36px]"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  Kembali ke Login
+                </button>
               </div>
 
               <div className="flex items-center justify-between gap-2">
@@ -461,13 +505,29 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           ) : (
             <div className="space-y-4">
               <form onSubmit={handleLoginSubmit} className="space-y-4">
-                <div className="border-b border-slate-100 pb-4">
-                  <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-                    Masuk ke Aplikasi KEMAS
-                  </h2>
-                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                    Masukkan username dan password akun Anda yang terdaftar di database aplikasi.
-                  </p>
+                <div className="border-b border-slate-100 pb-4 flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+                      Masuk ke Aplikasi KEMAS
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      Masukkan username dan password akun Anda yang terdaftar di database aplikasi.
+                    </p>
+                  </div>
+                  {onSyncDatabase && (
+                    <button
+                      type="button"
+                      disabled={syncingDb}
+                      onClick={handleSyncDatabase}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-emerald-50 hover:border-emerald-200 hover:text-emerald-900 disabled:opacity-50 cursor-pointer min-h-[34px]"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-emerald-700 ${syncingDb ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      {syncingDb ? 'Menyinkronkan...' : 'Sinkronkan Database'}
+                    </button>
+                  )}
                 </div>
 
                 <label className="block text-xs font-medium text-slate-700">
@@ -632,6 +692,68 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Hidden file input for .json backup recovery */}
+              {onRestoreFromBackup && (
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleRestoreBackupFile}
+                  className="hidden"
+                />
+              )}
+
+              {/* Account sync / initial setup helper bar (non-blocking, below Login) */}
+              {!authStatus.hasAccountsConfigured && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5">
+                  <div className="flex items-start gap-2 text-xs text-amber-950">
+                    <Database className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="leading-relaxed">
+                      <strong>Database akun di perangkat ini belum tersinkron.</strong> Jika password sudah pernah diisi, klik <em>Cek &amp; Sinkronkan Database</em> atau pulihkan file backup. Jika belum pernah dibuat sama sekali, aktifkan password awal.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {onSyncDatabase && (
+                      <button
+                        type="button"
+                        disabled={syncingDb}
+                        onClick={handleSyncDatabase}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 cursor-pointer min-h-[36px]"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${syncingDb ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        {syncingDb ? 'Memeriksa...' : 'Cek & Sinkronkan Database'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalError(null);
+                        setSetupDoneNotice(null);
+                        setActiveView('setup');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer min-h-[36px]"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                      Buat / Aktivasi Password Awal
+                    </button>
+                    {onRestoreFromBackup && (
+                      <button
+                        type="button"
+                        disabled={restoringBackup}
+                        onClick={() => backupInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 cursor-pointer min-h-[36px]"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                        {restoringBackup ? 'Memulihkan...' : 'Pulihkan Backup (.json)'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

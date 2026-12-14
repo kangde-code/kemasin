@@ -280,12 +280,42 @@
         "target": { "type": "string", "maxLength": 160 },
         "summary": { "type": "string", "maxLength": 600 },
         "emergency": { "type": "boolean" },
+        "isClubShared": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "actorUid", "actorName", "actorRole", "action", "category", "target", "summary", "createdAt"]
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "category", "target", "summary", "isClubShared", "createdAt"]
+    },
+    "AuthAccount": {
+      "title": "AuthAccount",
+      "description": "Akun database username & password terenkripsi PBKDF2 untuk login multi-perangkat tanpa Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "username": { "type": "string", "maxLength": 40, "pattern": "^[a-z0-9._-]{3,40}$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "pembina", "wakasek", "kepsek", "siswa"] },
+        "jabatan": { "type": "string", "maxLength": 120 },
+        "groupId": {
+          "type": "string",
+          "enum": ["Kelompok Senin", "Kelompok Selasa", "Kelompok Rabu", "Kelompok Kamis", "Kelompok Jumat"]
+        },
+        "passwordHash": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^(pbkdf2:[a-fA-F0-9]{16,64}:[a-fA-F0-9]{32,128}|[a-fA-F0-9]{16,64}:[a-fA-F0-9]{64,256})$"
+        },
+        "isClubShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "role", "passwordHash", "isClubShared", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/authAccounts/{username}": {
+      "schema": { "$ref": "#/entities/AuthAccount" },
+      "description": "Koleksi akun login database (5 peran + 21 siswa) dengan hash PBKDF2 terenkripsi."
+    },
     "/plants/{plantId}": {
       "schema": { "$ref": "#/entities/Plant" },
       "description": "Koleksi ensiklopedia sayuran kebun IRMA (publik untuk scan QR)."

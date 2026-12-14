@@ -1,6 +1,21 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {INITIAL_GARDEN_STATE} from '../data/seedData';
 import {
+  addFirestoreSupervisorNote,
+  appendFirestoreAuditLog,
+  deleteFirestoreAccount,
+  fetchFirestoreAuditLogs,
+  fetchFirestoreAuthSnapshot,
+  fetchFirestorePlants,
+  fetchFirestoreSupervisorNotes,
+  pullGardenStateFromFirestore,
+  pushAuthAccountsToFirestore,
+  pushGardenStateToFirestore,
+  syncStudentGroupsToFirestore,
+  upsertFirestoreAccount,
+  type GardenFirestoreScope,
+} from '../lib/firestoreSync';
+import {
   addBrowserSupervisorNote,
   appendBrowserAuditLog,
   assignBrowserStudentGroup,
@@ -16,6 +31,7 @@ import {
   listBrowserStudentGroups,
   listBrowserSupervisorNotes,
   loginBrowserWithPassword,
+  mergeFirestoreAccountsIntoBrowser,
   provisionBrowserMembers,
   readServerSessionToken,
   restoreBrowserBackup,
@@ -94,6 +110,7 @@ export function useGardenStore() {
   const [pendingCount, setPendingCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncMessage, setLastSyncMessage] = useState<string | null>(null);
+  const [firestoreReady, setFirestoreReady] = useState(false);
 
   const stateRef = useRef<GardenState>(INITIAL_GARDEN_STATE);
   const localUserRef = useRef<LocalAuthUser | null>(null);
@@ -123,6 +140,109 @@ export function useGardenStore() {
     setState(next);
     await writeOfflineState(next);
   }, []);
+
+  const actionToFirestoreScopes = (
+    action: SyncMutation['action'],
+  ): GardenFirestoreScope[] | undefined => {
+    switch (action) {
+      case 'ADD_JOURNAL':
+      case 'UPDATE_JOURNAL':
+      case 'DELETE_JOURNAL':
+      case 'TOGGLE_JOURNAL_PARAF':
+        return ['journals'];
+      case 'TOGGLE_REMINDER':
+        return ['careReminders'];
+      case 'ADD_HARVEST':
+      case 'DELETE_HARVEST':
+        return ['harvests'];
+      case 'ADD_FINANCE':
+      case 'DELETE_FINANCE':
+        return ['finances'];
+      case 'ADD_PHOTO':
+      case 'DELETE_PHOTO':
+      case 'TOGGLE_PHOTO_VERIFY':
+        return ['photos'];
+      case 'ADD_PLANT':
+      case 'DELETE_PLANT':
+        return ['plants'];
+      case 'LOG_WEEKLY_REPORT':
+      case 'DELETE_WEEKLY_REPORT':
+        return ['weeklyReports'];
+      case 'UPDATE_REFLECTION':
+      case 'UPDATE_NOTIF_SETTINGS':
+        return ['config'];
+      case 'REPLACE_STATE':
+      default:
+        return undefined;
+    }
+  };
+
+  const syncViaFirestore = useCallback(
+    async (interactive: boolean, role?: UserRole | null, actorUid?: string): Promise<boolean> => {
+      try {
+        const deletedIds = readDeletedIds();
+        const remote = await pullGardenStateFromFirestore();
+        const cleanRemote = stripDummyRecords(remote.state, deletedIds);
+        const cleanLocal = stripDummyRecords(stateRef.current, deletedIds);
+        const merged = mergeGardenStates(
+          cleanLocal,
+          cleanRemote,
+          deletedIds,
+          INITIAL_GARDEN_STATE.picketSchedule,
+        );
+
+        stateRef.current = merged;
+        setState(merged);
+        await writeOfflineState(merged);
+
+        if (remote.supervisorNotes.length > 0) {
+          setSupervisorNotes((prev) => {
+            const byId = new Map<string, SupervisorNote>();
+            for (const n of remote.supervisorNotes) byId.set(n.id, n);
+            for (const n of prev) if (!byId.has(n.id)) byId.set(n.id, n);
+            return Array.from(byId.values()).sort((a, b) =>
+              b.createdAt.localeCompare(a.createdAt),
+            );
+          });
+        }
+        if (role !== 'siswa' && remote.auditLogs.length > 0) {
+          setAuditLogs((prev) => {
+            const byId = new Map<string, AuditLogEntry>();
+            for (const l of remote.auditLogs) byId.set(l.id, l);
+            for (const l of prev) if (!byId.has(l.id)) byId.set(l.id, l);
+            return Array.from(byId.values())
+              .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+              .slice(0, 300);
+          });
+        }
+
+        const queue = await readSyncQueue();
+        const canPush = role !== 'wakasek' && role !== 'kepsek';
+        const needsPush =
+          canPush &&
+          (hasMissingUserRecords(merged, cleanRemote) ||
+            !remote.hasRemoteData ||
+            queue.length > 0);
+        if (needsPush) {
+          await pushGardenStateToFirestore(merged, actorUid || 'local-admin', deletedIds);
+        }
+
+        await clearSyncQueue();
+        setPendingCount(0);
+        setFirestoreReady(true);
+
+        if (interactive) {
+          setLastSyncMessage('Data tersinkron dengan database cloud Firestore');
+          setTimeout(() => setLastSyncMessage(null), 3500);
+        }
+        return true;
+      } catch (err) {
+        console.warn('Firestore sync warning:', err instanceof Error ? err.message : err);
+        return false;
+      }
+    },
+    [],
+  );
 
   const syncViaServerApi = useCallback(
     async (interactive: boolean, role?: UserRole | null): Promise<boolean> => {
@@ -233,8 +353,9 @@ export function useGardenStore() {
     async (interactive = false) => {
       if (syncingRef.current) return;
       const activeRole = userRoleRef.current;
+      const currentUser = localUserRef.current;
 
-      if (!activeRole || !localUserRef.current) {
+      if (!activeRole || !currentUser) {
         if (interactive) {
           setLastSyncMessage('Masuk akun terlebih dahulu untuk menyinkronkan data');
           setTimeout(() => setLastSyncMessage(null), 3500);
@@ -242,46 +363,41 @@ export function useGardenStore() {
         return;
       }
 
-      if (backendAvailableRef.current && customTokenRef.current) {
-        if (!navigator.onLine) {
-          if (interactive) {
-            setLastSyncMessage('Sedang offline, perubahan tersimpan di perangkat');
-            setTimeout(() => setLastSyncMessage(null), 3500);
-          }
-          return;
-        }
-        syncingRef.current = true;
-        setIsSyncing(true);
-        try {
-          const ok = await syncViaServerApi(interactive, activeRole);
-          if (!ok && interactive) {
-            setLastSyncMessage('Gagal menyinkronkan ke server, data aman tersimpan lokal');
-            setTimeout(() => setLastSyncMessage(null), 3500);
-          }
-        } finally {
-          syncingRef.current = false;
-          setIsSyncing(false);
+      if (!navigator.onLine) {
+        await writeOfflineState(stateRef.current);
+        if (interactive) {
+          setLastSyncMessage('Sedang offline, perubahan aman tersimpan di perangkat');
+          setTimeout(() => setLastSyncMessage(null), 3500);
         }
         return;
       }
 
-      // Static hosting mode: persist directly in IndexedDB + localStorage browser database
       syncingRef.current = true;
       setIsSyncing(true);
       try {
-        await writeOfflineState(stateRef.current);
-        await clearSyncQueue();
-        setPendingCount(0);
-        if (interactive) {
-          setLastSyncMessage('Data tersimpan di database lokal peramban');
-          setTimeout(() => setLastSyncMessage(null), 3000);
+        if (backendAvailableRef.current && customTokenRef.current) {
+          const okServer = await syncViaServerApi(interactive, activeRole);
+          const okFs = await syncViaFirestore(false, activeRole, currentUser.uid);
+          if (!okServer && !okFs && interactive) {
+            setLastSyncMessage('Gagal menyinkronkan ke server, data aman tersimpan lokal');
+            setTimeout(() => setLastSyncMessage(null), 3500);
+          }
+        } else {
+          const okFs = await syncViaFirestore(interactive, activeRole, currentUser.uid);
+          if (!okFs) {
+            await writeOfflineState(stateRef.current);
+            if (interactive) {
+              setLastSyncMessage('Data tersimpan di database lokal peramban');
+              setTimeout(() => setLastSyncMessage(null), 3000);
+            }
+          }
         }
       } finally {
         syncingRef.current = false;
         setIsSyncing(false);
       }
     },
-    [syncViaServerApi],
+    [syncViaFirestore, syncViaServerApi],
   );
 
   // Hydrate offline IndexedDB & localStorage backup immediately on startup, stripping legacy dummy records
@@ -314,44 +430,156 @@ export function useGardenStore() {
   }, []);
 
   const refreshAuthStatus = useCallback(async () => {
+    let backendAvailable = false;
+    let backendData: AuthStatus | null = null;
+
     try {
       const res = await fetch('/api/auth/status');
       const ct = res.headers.get('content-type') || '';
       if (res.ok && ct.includes('application/json')) {
-        backendAvailableRef.current = true;
-        const data = (await res.json()) as AuthStatus;
-        if (!data.hasAccountsConfigured) {
-          const browserSnapshot = exportBrowserAccountsSnapshot();
-          if (Object.keys(browserSnapshot.accounts).length > 0) {
-            try {
-              const restoreRes = await fetch('/api/auth/restore-accounts', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(browserSnapshot),
-              });
-              const restoreCt = restoreRes.headers.get('content-type') || '';
-              if (restoreRes.ok && restoreCt.includes('application/json')) {
-                const restoredData = (await restoreRes.json()) as {status?: AuthStatus};
-                if (restoredData.status) {
-                  setAuthStatus({...restoredData.status, backendAvailable: true});
-                  return true;
-                }
-              }
-            } catch {
-              // ignore transient sync error
-            }
-          }
-        }
-        setAuthStatus({...data, backendAvailable: true});
-        return true;
+        backendAvailable = true;
+        backendData = (await res.json()) as AuthStatus;
       }
     } catch {
-      // Static hosting fallback
+      backendAvailable = false;
     }
-    backendAvailableRef.current = false;
+    backendAvailableRef.current = backendAvailable;
+
+    let browserSnapshot = exportBrowserAccountsSnapshot();
+
+    // If Node backend already has accounts on disk while browser DB is empty, mirror into browser DB
+    if (
+      backendAvailable &&
+      backendData?.hasAccountsConfigured &&
+      (!browserSnapshot.accounts.admin || Object.keys(browserSnapshot.accounts).length === 0)
+    ) {
+      try {
+        const snapRes = await fetch('/api/auth/accounts-snapshot');
+        const snapCt = snapRes.headers.get('content-type') || '';
+        if (snapRes.ok && snapCt.includes('application/json')) {
+          const serverSnap = (await snapRes.json()) as {
+            accounts?: ReturnType<typeof exportBrowserAccountsSnapshot>['accounts'];
+            studentGroups?: Record<string, string>;
+          };
+          if (serverSnap.accounts && Object.keys(serverSnap.accounts).length > 0) {
+            mergeFirestoreAccountsIntoBrowser(serverSnap.accounts, serverSnap.studentGroups || {});
+            browserSnapshot = exportBrowserAccountsSnapshot();
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    // Check & reconcile with Firebase Firestore /authAccounts
+    try {
+      const fsSnap = await fetchFirestoreAuthSnapshot();
+      const fsCount = Object.keys(fsSnap.accounts).length;
+      if (fsCount > 0 && fsSnap.accounts.admin) {
+        mergeFirestoreAccountsIntoBrowser(fsSnap.accounts, fsSnap.studentGroups);
+        setFirestoreReady(true);
+
+        if (backendAvailable && backendData && !backendData.hasAccountsConfigured) {
+          try {
+            const restoreRes = await fetch('/api/auth/restore-accounts', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({
+                accounts: fsSnap.accounts,
+                studentGroups: fsSnap.studentGroups,
+              }),
+            });
+            const restoreCt = restoreRes.headers.get('content-type') || '';
+            if (restoreRes.ok && restoreCt.includes('application/json')) {
+              const restoredData = (await restoreRes.json()) as {status?: AuthStatus};
+              if (restoredData.status) {
+                backendData = restoredData.status;
+              }
+            }
+          } catch {
+            // non-fatal
+          }
+        }
+
+        const mergedUsernames = Array.from(
+          new Set([...(backendData?.configuredUsernames ?? []), ...Object.keys(fsSnap.accounts)]),
+        ).sort();
+        setAuthStatus({
+          hasAccountsConfigured: mergedUsernames.length > 0,
+          configuredUsernames: mergedUsernames,
+          envConfiguredRoles: backendData?.envConfiguredRoles ?? [],
+          backendAvailable,
+        });
+        return backendAvailable;
+      }
+
+      // Firestore authAccounts is empty -> if browser or server already has accounts, push to Firestore
+      if (Object.keys(browserSnapshot.accounts).length > 0 && browserSnapshot.accounts.admin) {
+        try {
+          await pushAuthAccountsToFirestore(
+            browserSnapshot.accounts,
+            browserSnapshot.studentGroups,
+          );
+          setFirestoreReady(true);
+        } catch {
+          // non-fatal if offline or rejected
+        }
+      }
+    } catch {
+      // Offline or Firestore unreachable; continue with backend/browser fallback
+    }
+
+    if (backendAvailable && backendData) {
+      if (!backendData.hasAccountsConfigured && Object.keys(browserSnapshot.accounts).length > 0) {
+        try {
+          const restoreRes = await fetch('/api/auth/restore-accounts', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(browserSnapshot),
+          });
+          const restoreCt = restoreRes.headers.get('content-type') || '';
+          if (restoreRes.ok && restoreCt.includes('application/json')) {
+            const restoredData = (await restoreRes.json()) as {status?: AuthStatus};
+            if (restoredData.status) {
+              setAuthStatus({...restoredData.status, backendAvailable: true});
+              return true;
+            }
+          }
+        } catch {
+          // ignore transient sync error
+        }
+      }
+      setAuthStatus({...backendData, backendAvailable: true});
+      return true;
+    }
+
     setAuthStatus(getBrowserAuthStatus());
     return false;
   }, []);
+
+  const syncAuthFromDatabase = useCallback(async (): Promise<{
+    hasAccounts: boolean;
+    count: number;
+    message: string;
+  }> => {
+    await hydrateBrowserAuthDb();
+    await refreshAuthStatus();
+    const snap = exportBrowserAccountsSnapshot();
+    const count = Object.keys(snap.accounts).length;
+    if (count > 0) {
+      return {
+        hasAccounts: true,
+        count,
+        message: `Sinkronisasi database berhasil! Ditemukan ${count} akun aktif. Silakan masuk memakai username dan password Anda.`,
+      };
+    }
+    return {
+      hasAccounts: false,
+      count: 0,
+      message:
+        'Database sudah diperiksa, namun belum ada akun yang diaktifkan. Klik "Buat / Aktivasi Password Awal" di bawah jika ini aktivasi pertama kali.',
+    };
+  }, [refreshAuthStatus]);
 
   // Initialize auth status & restore any active database session on load
   useEffect(() => {
@@ -426,31 +654,39 @@ export function useGardenStore() {
     };
   }, [refreshAuthStatus]);
 
-  // If Node server is active and user isn't logged in yet (e.g. scanning QR passport),
-  // keep public plant encyclopedia profiles fresh from /api/state
+  // While unauthenticated (e.g. scanning QR passport), keep public plant encyclopedia fresh from /api/state or Firestore
   useEffect(() => {
-    if (!hydrated || !authStatusReady || localUser || !authStatus.backendAvailable || !isOnline) {
+    if (!hydrated || !authStatusReady || localUser || !isOnline) {
       return;
     }
     let active = true;
     (async () => {
       try {
-        const res = await fetch('/api/state');
-        const ct = res.headers.get('content-type') || '';
-        if (!res.ok || !ct.includes('application/json')) return;
-        const rawServer = (await res.json()) as GardenState;
-        if (!active || !rawServer || !Array.isArray(rawServer.plants)) return;
         const deleted = readDeletedIds();
         const deletedPlantSet = new Set(deleted.plants ?? []);
-        const serverPlants = rawServer.plants.filter((p) => !deletedPlantSet.has(p.id));
-        if (serverPlants.length > 0 || deletedPlantSet.size > 0) {
+        let serverPlants: PlantProfile[] | null = null;
+        if (authStatus.backendAvailable) {
+          const res = await fetch('/api/state');
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const rawServer = (await res.json()) as GardenState;
+            if (rawServer && Array.isArray(rawServer.plants)) {
+              serverPlants = rawServer.plants;
+            }
+          }
+        } else {
+          serverPlants = await fetchFirestorePlants();
+        }
+        if (!active || !serverPlants) return;
+        const filteredPlants = serverPlants.filter((p) => !deletedPlantSet.has(p.id));
+        if (filteredPlants.length > 0 || deletedPlantSet.size > 0) {
           await updateLocalState((prev) => ({
             ...prev,
-            plants: serverPlants,
+            plants: filteredPlants,
           }));
         }
       } catch {
-        // Offline / static
+        // Offline / unreachable
       }
     })();
     return () => {
@@ -458,13 +694,11 @@ export function useGardenStore() {
     };
   }, [hydrated, authStatusReady, localUser, authStatus.backendAvailable, isOnline, updateLocalState]);
 
-  // Sync server state once hydrated & authenticated via backend session
+  // Sync state once hydrated & authenticated (or when coming back online)
   useEffect(() => {
-    if (!hydrated || authLoading || !localUser || !userRole) return;
-    if (backendAvailableRef.current && customTokenRef.current && isOnline) {
-      void syncViaServerApi(false, userRole);
-    }
-  }, [hydrated, authLoading, localUser, userRole, isOnline, syncViaServerApi]);
+    if (!hydrated || authLoading || !localUser || !userRole || !isOnline) return;
+    void syncNow(false);
+  }, [hydrated, authLoading, localUser, userRole, isOnline, syncNow]);
 
   const fetchLocalAccounts = useCallback(async () => {
     if (userRoleRef.current !== 'admin') {
@@ -472,6 +706,16 @@ export function useGardenStore() {
       return;
     }
     if (!backendAvailableRef.current) {
+      if (navigator.onLine) {
+        try {
+          const fsSnap = await fetchFirestoreAuthSnapshot();
+          if (Object.keys(fsSnap.accounts).length > 0) {
+            mergeFirestoreAccountsIntoBrowser(fsSnap.accounts, fsSnap.studentGroups);
+          }
+        } catch {
+          // fallback to browser cache
+        }
+      }
       setLocalAccountsList(listBrowserAccounts());
       return;
     }
@@ -500,7 +744,23 @@ export function useGardenStore() {
       return;
     }
     if (!backendAvailableRef.current) {
-      setAuditLogs(listBrowserAuditLogs());
+      let logs = listBrowserAuditLogs();
+      if (navigator.onLine) {
+        try {
+          const fsLogs = await fetchFirestoreAuditLogs();
+          if (fsLogs.length > 0) {
+            const byId = new Map<string, AuditLogEntry>();
+            for (const l of fsLogs) byId.set(l.id, l);
+            for (const l of logs) if (!byId.has(l.id)) byId.set(l.id, l);
+            logs = Array.from(byId.values())
+              .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+              .slice(0, 300);
+          }
+        } catch {
+          // fallback to browser logs
+        }
+      }
+      setAuditLogs(logs);
       return;
     }
     try {
@@ -527,7 +787,23 @@ export function useGardenStore() {
       return;
     }
     if (!backendAvailableRef.current) {
-      setSupervisorNotes(listBrowserSupervisorNotes());
+      let notes = listBrowserSupervisorNotes();
+      if (navigator.onLine) {
+        try {
+          const fsNotes = await fetchFirestoreSupervisorNotes();
+          if (fsNotes.length > 0) {
+            const byId = new Map<string, SupervisorNote>();
+            for (const n of fsNotes) byId.set(n.id, n);
+            for (const n of notes) if (!byId.has(n.id)) byId.set(n.id, n);
+            notes = Array.from(byId.values()).sort((a, b) =>
+              b.createdAt.localeCompare(a.createdAt),
+            );
+          }
+        } catch {
+          // fallback to browser notes
+        }
+      }
+      setSupervisorNotes(notes);
       return;
     }
     try {
@@ -555,6 +831,16 @@ export function useGardenStore() {
       return;
     }
     if (!backendAvailableRef.current) {
+      if (navigator.onLine) {
+        try {
+          const fsSnap = await fetchFirestoreAuthSnapshot();
+          if (Object.keys(fsSnap.accounts).length > 0) {
+            mergeFirestoreAccountsIntoBrowser(fsSnap.accounts, fsSnap.studentGroups);
+          }
+        } catch {
+          // fallback to browser cache
+        }
+      }
       setStudentGroupsList(listBrowserStudentGroups(stateRef.current));
       return;
     }
@@ -633,6 +919,7 @@ export function useGardenStore() {
       }
 
       await updateLocalState(updater);
+      const scopes = actionToFirestoreScopes(action);
 
       if (backendAvailableRef.current && customTokenRef.current) {
         const mutation: SyncMutation = {
@@ -647,6 +934,22 @@ export function useGardenStore() {
 
         if (navigator.onLine) {
           await syncNow(false);
+          if (action !== 'REPLACE_STATE') {
+            const pObj = (payload || {}) as Record<string, unknown>;
+            const targetId = String(pObj.id || pObj.plantId || 'state');
+            void appendFirestoreAuditLog({
+              id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              timestamp: new Date().toISOString(),
+              actorUid: currentUser.uid,
+              actorUsername: currentUser.username,
+              actorName: currentUser.displayName,
+              actorRole: currentUser.role,
+              action,
+              category: 'operational',
+              target: targetId,
+              summary: `${currentUser.displayName} (${currentUser.role}) menjalankan ${action} pada ${targetId}.`,
+            }).catch(() => {});
+          }
           if (currentRole !== 'siswa') {
             void fetchAuditLogs();
             void fetchStudentGroups();
@@ -655,11 +958,12 @@ export function useGardenStore() {
         return;
       }
 
-      // Static hosting mode: record directly in browser DB + audit log
+      // Static hosting / Cloudflare Pages mode: record locally and sync directly to Firestore
+      let auditRecord: AuditLogEntry | null = null;
       if (action !== 'REPLACE_STATE') {
         const pObj = (payload || {}) as Record<string, unknown>;
         const targetId = String(pObj.id || pObj.plantId || 'state');
-        appendBrowserAuditLog({
+        auditRecord = appendBrowserAuditLog({
           actorUid: currentUser.uid,
           actorUsername: currentUser.username,
           actorName: currentUser.displayName,
@@ -670,8 +974,43 @@ export function useGardenStore() {
           summary: `${currentUser.displayName} (${currentUser.role}) menjalankan ${action} pada ${targetId}.`,
         });
       }
-      await clearSyncQueue();
-      setPendingCount(0);
+
+      if (navigator.onLine) {
+        try {
+          await pushGardenStateToFirestore(
+            stateRef.current,
+            currentUser.uid,
+            readDeletedIds(),
+            scopes,
+          );
+          if (auditRecord) {
+            void appendFirestoreAuditLog(auditRecord).catch(() => {});
+          }
+          await clearSyncQueue();
+          setPendingCount(0);
+          setFirestoreReady(true);
+        } catch (err) {
+          console.warn('Firestore mutation push queued:', err instanceof Error ? err.message : err);
+          await enqueueSyncMutation({
+            id: `mut-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            action,
+            payload,
+            createdAt: new Date().toISOString(),
+          });
+          const q = await readSyncQueue();
+          setPendingCount(q.length);
+        }
+      } else {
+        await enqueueSyncMutation({
+          id: `mut-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          action,
+          payload,
+          createdAt: new Date().toISOString(),
+        });
+        const q = await readSyncQueue();
+        setPendingCount(q.length);
+      }
+
       if (currentRole !== 'siswa') {
         void fetchAuditLogs();
         void fetchStudentGroups();
@@ -1039,6 +1378,25 @@ export function useGardenStore() {
       memberPasswords?: Record<string, string>,
     ) => {
       setAuthError(null);
+
+      // Guard against overwriting an already-initialized Firestore cloud database
+      if (navigator.onLine) {
+        try {
+          const fsSnap = await fetchFirestoreAuthSnapshot();
+          if (Object.keys(fsSnap.accounts).length > 0 && fsSnap.accounts.admin) {
+            mergeFirestoreAccountsIntoBrowser(fsSnap.accounts, fsSnap.studentGroups);
+            await refreshAuthStatus();
+            throw new Error(
+              'Akun database sudah aktif di server cloud! Data akun baru saja disinkronkan ke perangkat ini—silakan kembali ke halaman login dan masuk memakai username serta password Anda.',
+            );
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('sudah aktif di server cloud')) {
+            throw err;
+          }
+        }
+      }
+
       let usedBackend = false;
       try {
         const res = await fetch('/api/auth/setup', {
@@ -1058,15 +1416,17 @@ export function useGardenStore() {
           if (!res.ok) {
             throw new Error(data.error || 'Gagal mengaktifkan password awal.');
           }
-          try {
-            await setupBrowserInitialPasswords(
-              passwords,
-              membersPassword,
-              true,
-              memberPasswords,
-            );
-          } catch {
-            // keep backend success even if browser crypto unavailable
+          await setupBrowserInitialPasswords(
+            passwords,
+            membersPassword,
+            true,
+            memberPasswords,
+          );
+          const snap = exportBrowserAccountsSnapshot();
+          if (navigator.onLine) {
+            await pushAuthAccountsToFirestore(snap.accounts, snap.studentGroups);
+            void pushGardenStateToFirestore(stateRef.current, 'local-admin').catch(() => {});
+            setFirestoreReady(true);
           }
           if (data.status) {
             setAuthStatus({...data.status, backendAvailable: true});
@@ -1081,7 +1441,7 @@ export function useGardenStore() {
         }
       }
 
-      // Static Cloudflare hosting fallback: store hashed accounts directly in browser database
+      // Static Cloudflare hosting fallback: store hashed accounts in browser DB + sync to Firestore
       backendAvailableRef.current = false;
       const browserStatus = await setupBrowserInitialPasswords(
         passwords,
@@ -1089,52 +1449,67 @@ export function useGardenStore() {
         false,
         memberPasswords,
       );
+      const snap = exportBrowserAccountsSnapshot();
+      if (navigator.onLine) {
+        await pushAuthAccountsToFirestore(snap.accounts, snap.studentGroups);
+        void pushGardenStateToFirestore(stateRef.current, 'local-admin').catch(() => {});
+        setFirestoreReady(true);
+      }
       setAuthStatus(browserStatus);
     },
     [refreshAuthStatus],
   );
 
-  const restoreFromLoginBackup = useCallback(
-    async (backup: unknown) => {
-      setAuthError(null);
-      const result = restoreBrowserFromBackupFile(backup);
-      if (result.state) {
-        stateRef.current = result.state;
-        setState(result.state);
-        await writeOfflineState(result.state);
-      }
-      if (result.notes) {
-        setSupervisorNotes(result.notes);
-      }
+  const restoreFromLoginBackup = useCallback(async (backup: unknown) => {
+    setAuthError(null);
+    const result = restoreBrowserFromBackupFile(backup);
+    if (result.state) {
+      stateRef.current = result.state;
+      setState(result.state);
+      await writeOfflineState(result.state);
+    }
+    if (result.notes) {
+      setSupervisorNotes(result.notes);
+    }
 
-      if (backendAvailableRef.current) {
-        try {
-          const res = await fetch('/api/auth/restore-accounts', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-              accounts: result.accounts,
-              studentGroups: result.studentGroups,
-            }),
-          });
-          const ct = res.headers.get('content-type') || '';
-          if (res.ok && ct.includes('application/json')) {
-            const data = (await res.json()) as {status?: AuthStatus};
-            if (data.status) {
-              setAuthStatus({...data.status, backendAvailable: true});
-              return Object.keys(result.accounts).length;
-            }
-          }
-        } catch {
-          // fallback to browser authStatus below
+    if (navigator.onLine && Object.keys(result.accounts).length > 0 && result.accounts.admin) {
+      try {
+        await pushAuthAccountsToFirestore(result.accounts, result.studentGroups);
+        if (result.state) {
+          await pushGardenStateToFirestore(result.state, 'local-admin');
         }
+        setFirestoreReady(true);
+      } catch {
+        // offline / partial restore
       }
+    }
 
-      setAuthStatus(result.authStatus);
-      return Object.keys(result.accounts).length;
-    },
-    [],
-  );
+    if (backendAvailableRef.current) {
+      try {
+        const res = await fetch('/api/auth/restore-accounts', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            accounts: result.accounts,
+            studentGroups: result.studentGroups,
+          }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const data = (await res.json()) as {status?: AuthStatus};
+          if (data.status) {
+            setAuthStatus({...data.status, backendAvailable: true});
+            return Object.keys(result.accounts).length;
+          }
+        }
+      } catch {
+        // fallback to browser authStatus below
+      }
+    }
+
+    setAuthStatus(result.authStatus);
+    return Object.keys(result.accounts).length;
+  }, []);
 
   const loginWithPassword = useCallback(
     async (username: string, password: string) => {
@@ -1174,7 +1549,31 @@ export function useGardenStore() {
       if (!authenticatedUser) {
         backendAvailableRef.current = false;
         clearServerSessionToken();
-        authenticatedUser = await loginBrowserWithPassword(username, password);
+        try {
+          authenticatedUser = await loginBrowserWithPassword(username, password);
+        } catch (localLoginErr) {
+          // If browser DB missed latest Firestore accounts or password change, pull Firestore once & retry
+          if (navigator.onLine) {
+            try {
+              const fsSnap = await fetchFirestoreAuthSnapshot();
+              if (Object.keys(fsSnap.accounts).length > 0) {
+                const syncedStatus = mergeFirestoreAccountsIntoBrowser(
+                  fsSnap.accounts,
+                  fsSnap.studentGroups,
+                );
+                setAuthStatus(syncedStatus);
+                setFirestoreReady(true);
+                authenticatedUser = await loginBrowserWithPassword(username, password);
+              } else {
+                throw localLoginErr;
+              }
+            } catch {
+              throw localLoginErr;
+            }
+          } else {
+            throw localLoginErr;
+          }
+        }
       }
 
       const nextGroup =
@@ -1194,8 +1593,11 @@ export function useGardenStore() {
       setActiveGroupId(nextGroup);
       setRoleResolvedUid(normalizedUser.uid);
 
-      if (token && backendAvailableRef.current) {
-        await syncViaServerApi(false, normalizedUser.role);
+      if (navigator.onLine) {
+        if (token && backendAvailableRef.current) {
+          await syncViaServerApi(false, normalizedUser.role);
+        }
+        await syncViaFirestore(false, normalizedUser.role, normalizedUser.uid);
       }
       void fetchSupervisorNotes();
       if (normalizedUser.role === 'admin') {
@@ -1211,6 +1613,7 @@ export function useGardenStore() {
       fetchLocalAccounts,
       fetchStudentGroups,
       fetchSupervisorNotes,
+      syncViaFirestore,
       syncViaServerApi,
     ],
   );
@@ -1227,8 +1630,18 @@ export function useGardenStore() {
       if (userRoleRef.current !== 'admin' || !localUserRef.current) {
         throw new Error('Hanya Admin Sistem yang dapat mengelola akun.');
       }
+      const actor = localUserRef.current;
+      const cleanUname = input.username.trim().toLowerCase();
+
       if (!backendAvailableRef.current) {
-        await upsertBrowserAccount(localUserRef.current, input);
+        await upsertBrowserAccount(actor, input);
+        const snap = exportBrowserAccountsSnapshot();
+        const savedAcc = snap.accounts[cleanUname];
+        if (savedAcc && navigator.onLine) {
+          await upsertFirestoreAccount(savedAcc);
+          const logs = listBrowserAuditLogs();
+          if (logs[0]) void appendFirestoreAuditLog(logs[0]).catch(() => {});
+        }
         await fetchLocalAccounts();
         await refreshAuthStatus();
         void fetchAuditLogs();
@@ -1253,11 +1666,14 @@ export function useGardenStore() {
         throw new Error(data.error || 'Gagal menyimpan akun pengguna.');
       }
       try {
-        if (localUserRef.current) {
-          await upsertBrowserAccount(localUserRef.current, input);
+        await upsertBrowserAccount(actor, input);
+        const snap = exportBrowserAccountsSnapshot();
+        const savedAcc = snap.accounts[cleanUname];
+        if (savedAcc && navigator.onLine) {
+          await upsertFirestoreAccount(savedAcc);
         }
       } catch {
-        // ignore browser mirror errors
+        // ignore mirror errors
       }
       await fetchLocalAccounts();
       await refreshAuthStatus();
@@ -1271,8 +1687,14 @@ export function useGardenStore() {
       if (userRoleRef.current !== 'admin' || !localUserRef.current) {
         throw new Error('Hanya Admin Sistem yang dapat menghapus akun.');
       }
+      const actor = localUserRef.current;
       if (!backendAvailableRef.current) {
-        deleteBrowserAccount(localUserRef.current, username);
+        deleteBrowserAccount(actor, username);
+        if (navigator.onLine) {
+          await deleteFirestoreAccount(username);
+          const logs = listBrowserAuditLogs();
+          if (logs[0]) void appendFirestoreAuditLog(logs[0]).catch(() => {});
+        }
         await fetchLocalAccounts();
         await refreshAuthStatus();
         void fetchAuditLogs();
@@ -1293,11 +1715,12 @@ export function useGardenStore() {
         throw new Error(data.error || 'Gagal menghapus akun pengguna.');
       }
       try {
-        if (localUserRef.current) {
-          deleteBrowserAccount(localUserRef.current, username);
+        deleteBrowserAccount(actor, username);
+        if (navigator.onLine) {
+          await deleteFirestoreAccount(username);
         }
       } catch {
-        // ignore browser mirror errors
+        // ignore mirror errors
       }
       await fetchLocalAccounts();
       await refreshAuthStatus();
@@ -1317,13 +1740,20 @@ export function useGardenStore() {
           'Hanya Admin Sistem yang dapat mengaktivasi akun seluruh anggota piket.',
         );
       }
+      const actor = localUserRef.current;
       if (!backendAvailableRef.current) {
         const result = await provisionBrowserMembers(
-          localUserRef.current,
+          actor,
           initialPassword,
           overwriteExisting,
           memberPasswords,
         );
+        const snap = exportBrowserAccountsSnapshot();
+        if (navigator.onLine) {
+          await pushAuthAccountsToFirestore(snap.accounts, snap.studentGroups);
+          const logs = listBrowserAuditLogs();
+          if (logs[0]) void appendFirestoreAuditLog(logs[0]).catch(() => {});
+        }
         await fetchLocalAccounts();
         await fetchStudentGroups();
         await refreshAuthStatus();
@@ -1358,16 +1788,18 @@ export function useGardenStore() {
         throw new Error(data.error || 'Gagal mengaktivasi akun seluruh anggota piket.');
       }
       try {
-        if (localUserRef.current) {
-          await provisionBrowserMembers(
-            localUserRef.current,
-            initialPassword,
-            overwriteExisting,
-            memberPasswords,
-          );
+        await provisionBrowserMembers(
+          actor,
+          initialPassword,
+          overwriteExisting,
+          memberPasswords,
+        );
+        const snap = exportBrowserAccountsSnapshot();
+        if (navigator.onLine) {
+          await pushAuthAccountsToFirestore(snap.accounts, snap.studentGroups);
         }
       } catch {
-        // ignore browser mirror errors
+        // ignore mirror errors
       }
       await fetchLocalAccounts();
       await fetchStudentGroups();
@@ -1400,6 +1832,11 @@ export function useGardenStore() {
       if (!backendAvailableRef.current) {
         const notes = addBrowserSupervisorNote(actor, input);
         setSupervisorNotes(notes);
+        if (navigator.onLine && notes[0]) {
+          await addFirestoreSupervisorNote(notes[0]);
+          const logs = listBrowserAuditLogs();
+          if (logs[0]) void appendFirestoreAuditLog(logs[0]).catch(() => {});
+        }
         void fetchAuditLogs();
         return;
       }
@@ -1427,6 +1864,9 @@ export function useGardenStore() {
       }
       if (Array.isArray(data.notes)) {
         setSupervisorNotes(data.notes);
+        if (navigator.onLine && data.notes[0]) {
+          void addFirestoreSupervisorNote(data.notes[0]).catch(() => {});
+        }
       } else {
         await fetchSupervisorNotes();
       }
@@ -1443,8 +1883,18 @@ export function useGardenStore() {
           'Pemisahan kewenangan: Pengelolaan kelompok piket siswa hanya dapat dilakukan oleh Pembina.',
         );
       }
+      const cleanKey = key.trim().toLowerCase();
       if (!backendAvailableRef.current) {
         assignBrowserStudentGroup(actor, key, groupId);
+        const snap = exportBrowserAccountsSnapshot();
+        if (navigator.onLine) {
+          await syncStudentGroupsToFirestore(snap.studentGroups, actor.uid);
+          if (snap.accounts[cleanKey]) {
+            void upsertFirestoreAccount(snap.accounts[cleanKey]).catch(() => {});
+          }
+          const logs = listBrowserAuditLogs();
+          if (logs[0]) void appendFirestoreAuditLog(logs[0]).catch(() => {});
+        }
         await fetchStudentGroups();
         void fetchAuditLogs();
         return;
@@ -1469,8 +1919,15 @@ export function useGardenStore() {
       }
       try {
         assignBrowserStudentGroup(actor, key, groupId);
+        const snap = exportBrowserAccountsSnapshot();
+        if (navigator.onLine) {
+          await syncStudentGroupsToFirestore(snap.studentGroups, actor.uid);
+          if (snap.accounts[cleanKey]) {
+            void upsertFirestoreAccount(snap.accounts[cleanKey]).catch(() => {});
+          }
+        }
       } catch {
-        // ignore browser mirror errors
+        // ignore mirror errors
       }
       await fetchStudentGroups();
       void fetchAuditLogs();
@@ -1517,6 +1974,15 @@ export function useGardenStore() {
         setState(result.state);
         await writeOfflineState(result.state);
         setSupervisorNotes(result.notes);
+        if (navigator.onLine) {
+          const snap = exportBrowserAccountsSnapshot();
+          if (snap.accounts.admin) {
+            await pushAuthAccountsToFirestore(snap.accounts, snap.studentGroups);
+          }
+          await pushGardenStateToFirestore(result.state, actor.uid, readDeletedIds());
+          const logs = listBrowserAuditLogs();
+          if (logs[0]) void appendFirestoreAuditLog(logs[0]).catch(() => {});
+        }
         await refreshAuthStatus();
         await fetchLocalAccounts();
         await fetchAuditLogs();
@@ -1547,8 +2013,15 @@ export function useGardenStore() {
       }
       try {
         restoreBrowserBackup(actor, reason, backup);
+        if (navigator.onLine) {
+          const snap = exportBrowserAccountsSnapshot();
+          if (snap.accounts.admin) {
+            await pushAuthAccountsToFirestore(snap.accounts, snap.studentGroups);
+          }
+          await pushGardenStateToFirestore(stateRef.current, actor.uid, readDeletedIds());
+        }
       } catch {
-        // ignore browser mirror errors
+        // ignore mirror errors
       }
       await refreshAuthStatus();
       await fetchLocalAccounts();
@@ -1615,12 +2088,17 @@ export function useGardenStore() {
     auditLogs,
     supervisorNotes,
     studentGroupsList,
-    isCloudConnected: Boolean(localUser && roleResolvedUid === localUser.uid),
+    isCloudConnected: Boolean(
+      localUser &&
+        roleResolvedUid === localUser.uid &&
+        (firestoreReady || authStatus.backendAvailable || isOnline),
+    ),
     isOnline,
     pendingCount,
     isSyncing,
     lastSyncMessage,
     syncNow: () => syncNow(true),
+    syncAuthFromDatabase,
     fetchAuditLogs,
     fetchSupervisorNotes,
     fetchStudentGroups,
