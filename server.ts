@@ -991,6 +991,7 @@ async function startServer() {
     const body = req.body as {
       passwords?: Partial<Record<UserRole, string>>;
       membersPassword?: string;
+      memberPasswords?: Record<string, string>;
     };
     const passwords = body?.passwords;
     if (!passwords || typeof passwords !== 'object') {
@@ -1009,11 +1010,32 @@ async function startServer() {
       }
     }
 
+    const memberPasswordsMap =
+      body?.memberPasswords &&
+      typeof body.memberPasswords === 'object' &&
+      !Array.isArray(body.memberPasswords)
+        ? body.memberPasswords
+        : undefined;
+
+    if (memberPasswordsMap) {
+      for (let i = 0; i < OFFICIAL_IRMA_MEMBERS.length; i++) {
+        const m = OFFICIAL_IRMA_MEMBERS[i];
+        const mpw = memberPasswordsMap[m.username];
+        if (typeof mpw !== 'string' || mpw.length < 6 || mpw.length > 128) {
+          res.status(400).json({
+            error: `Password siswa ke-${i + 1} (${m.displayName}) wajib minimal 6 karakter (maksimal 128 karakter).`,
+          });
+          return;
+        }
+      }
+    }
+
     const customMembersPassword =
       typeof body?.membersPassword === 'string' && body.membersPassword.length > 0
         ? body.membersPassword
         : undefined;
     if (
+      !memberPasswordsMap &&
       customMembersPassword !== undefined &&
       (customMembersPassword.length < 6 || customMembersPassword.length > 128)
     ) {
@@ -1022,8 +1044,9 @@ async function startServer() {
       });
       return;
     }
-    const membersPasswordToUse = customMembersPassword ?? passwords.siswa!;
-    const membersPasswordHash = hashPassword(membersPasswordToUse);
+    const sharedMembersHash = memberPasswordsMap
+      ? null
+      : hashPassword(customMembersPassword ?? passwords.siswa!);
 
     const nowIso = new Date().toISOString();
     for (const r of rolesToSetup) {
@@ -1048,6 +1071,9 @@ async function startServer() {
       const resolvedGroup = normalizeGardenGroup(
         studentGroupsMap[member.username] || member.groupId,
       );
+      const pwHash = memberPasswordsMap
+        ? hashPassword(memberPasswordsMap[member.username])
+        : sharedMembersHash!;
       accountsStore.accounts[member.username] = {
         uid: `local-${member.username}`,
         username: member.username,
@@ -1055,7 +1081,7 @@ async function startServer() {
         role: 'siswa',
         jabatan: member.jabatan,
         groupId: resolvedGroup,
-        passwordHash: membersPasswordHash,
+        passwordHash: pwHash,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -1534,11 +1560,33 @@ async function startServer() {
       return;
     }
 
-    const body = req.body as {initialPassword?: string; overwriteExisting?: boolean};
+    const body = req.body as {
+      initialPassword?: string;
+      overwriteExisting?: boolean;
+      memberPasswords?: Record<string, string>;
+    };
     const initialPassword =
       typeof body?.initialPassword === 'string' ? body.initialPassword : '';
     const overwriteExisting = Boolean(body?.overwriteExisting);
-    if (initialPassword.length < 6 || initialPassword.length > 128) {
+    const memberPasswordsMap =
+      body?.memberPasswords &&
+      typeof body.memberPasswords === 'object' &&
+      !Array.isArray(body.memberPasswords)
+        ? body.memberPasswords
+        : undefined;
+
+    if (memberPasswordsMap) {
+      for (let i = 0; i < OFFICIAL_IRMA_MEMBERS.length; i++) {
+        const m = OFFICIAL_IRMA_MEMBERS[i];
+        const mpw = memberPasswordsMap[m.username];
+        if (typeof mpw !== 'string' || mpw.length < 6 || mpw.length > 128) {
+          res.status(400).json({
+            error: `Password siswa ke-${i + 1} (${m.displayName}) wajib minimal 6 karakter (maksimal 128 karakter).`,
+          });
+          return;
+        }
+      }
+    } else if (initialPassword.length < 6 || initialPassword.length > 128) {
       res.status(400).json({
         error: 'Password awal massal wajib minimal 6 karakter (maksimal 128 karakter).',
       });
@@ -1546,7 +1594,7 @@ async function startServer() {
     }
 
     const nowIso = new Date().toISOString();
-    const passwordHash = hashPassword(initialPassword);
+    const sharedPasswordHash = memberPasswordsMap ? null : hashPassword(initialPassword);
     let createdCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
@@ -1559,6 +1607,9 @@ async function startServer() {
         skippedCount += 1;
         continue;
       }
+      const pwHash = memberPasswordsMap
+        ? hashPassword(memberPasswordsMap[member.username])
+        : sharedPasswordHash!;
       accountsStore.accounts[member.username] = {
         uid: existing?.uid || `local-${member.username}`,
         username: member.username,
@@ -1566,7 +1617,7 @@ async function startServer() {
         role: 'siswa',
         jabatan: existing?.jabatan || member.jabatan,
         groupId: resolvedGroup,
-        passwordHash,
+        passwordHash: pwHash,
         createdAt: existing?.createdAt || nowIso,
         updatedAt: nowIso,
       };

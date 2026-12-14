@@ -206,3 +206,96 @@ export function groupIdToPicketDay(groupId?: string): PicketDay | undefined {
   }
   return undefined;
 }
+
+export type ParsedBatchPasswordsResult =
+  | {mode: 'empty'; valid: true; count: 0}
+  | {mode: 'single'; valid: true; count: 1; sharedPassword: string}
+  | {mode: 'single'; valid: false; count: 1; error: string}
+  | {
+      mode: 'comma';
+      valid: true;
+      count: number;
+      slots: string[];
+      memberPasswords: Record<string, string>;
+    }
+  | {
+      mode: 'comma';
+      valid: false;
+      count: number;
+      slots: string[];
+      error: string;
+    };
+
+export function parseBatchMemberPasswordsInput(
+  rawInput: string,
+  options?: {allowEmpty?: boolean},
+): ParsedBatchPasswordsResult {
+  const allowEmpty = options?.allowEmpty ?? true;
+  if (!rawInput || rawInput.trim().length === 0) {
+    if (allowEmpty) {
+      return {mode: 'empty', valid: true, count: 0};
+    }
+    return {
+      mode: 'single',
+      valid: false,
+      count: 1,
+      error: 'Masukkan password awal (1 password untuk semua, atau 21 password dipisah koma).',
+    };
+  }
+
+  if (rawInput.includes(',')) {
+    const rawParts = rawInput.split(',');
+    // Ignore a single trailing comma if user ended with comma after 21 entries? No, trim each and count.
+    const slots = rawParts.map((part) => part.trim());
+    const expected = OFFICIAL_IRMA_MEMBERS.length;
+    if (slots.length !== expected) {
+      return {
+        mode: 'comma',
+        valid: false,
+        count: slots.length,
+        slots,
+        error: `Pemisah koma terdeteksi (${slots.length}/${expected} password). Masukkan tepat ${expected} password sesuai urutan anggota 1–${expected}.`,
+      };
+    }
+    const memberPasswords: Record<string, string> = {};
+    for (let i = 0; i < expected; i++) {
+      const pw = slots[i];
+      const member = OFFICIAL_IRMA_MEMBERS[i];
+      if (pw.length < 6 || pw.length > 128) {
+        return {
+          mode: 'comma',
+          valid: false,
+          count: slots.length,
+          slots,
+          error: `Password ke-${i + 1} untuk ${member.displayName} (${member.username}) wajib 6–128 karakter.`,
+        };
+      }
+      memberPasswords[member.username] = pw;
+    }
+    return {
+      mode: 'comma',
+      valid: true,
+      count: expected,
+      slots,
+      memberPasswords,
+    };
+  }
+
+  if (rawInput.length < 6 || rawInput.length > 128) {
+    return {
+      mode: 'single',
+      valid: false,
+      count: 1,
+      error:
+        'Password 21 anggota siswa wajib 6–128 karakter (atau pisahkan 21 password dengan tanda koma).',
+    };
+  }
+
+  return {
+    mode: 'single',
+    valid: true,
+    count: 1,
+    sharedPassword: rawInput,
+  };
+}
+

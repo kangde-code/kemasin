@@ -1033,7 +1033,11 @@ export function useGardenStore() {
   );
 
   const setupInitialPasswords = useCallback(
-    async (passwords: Record<UserRole, string>, membersPassword?: string) => {
+    async (
+      passwords: Record<UserRole, string>,
+      membersPassword?: string,
+      memberPasswords?: Record<string, string>,
+    ) => {
       setAuthError(null);
       let usedBackend = false;
       try {
@@ -1043,6 +1047,7 @@ export function useGardenStore() {
           body: JSON.stringify({
             passwords,
             ...(membersPassword && membersPassword.length > 0 ? {membersPassword} : {}),
+            ...(memberPasswords ? {memberPasswords} : {}),
           }),
         });
         const ct = res.headers.get('content-type') || '';
@@ -1054,7 +1059,12 @@ export function useGardenStore() {
             throw new Error(data.error || 'Gagal mengaktifkan password awal.');
           }
           try {
-            await setupBrowserInitialPasswords(passwords, membersPassword, true);
+            await setupBrowserInitialPasswords(
+              passwords,
+              membersPassword,
+              true,
+              memberPasswords,
+            );
           } catch {
             // keep backend success even if browser crypto unavailable
           }
@@ -1073,7 +1083,12 @@ export function useGardenStore() {
 
       // Static Cloudflare hosting fallback: store hashed accounts directly in browser database
       backendAvailableRef.current = false;
-      const browserStatus = await setupBrowserInitialPasswords(passwords, membersPassword);
+      const browserStatus = await setupBrowserInitialPasswords(
+        passwords,
+        membersPassword,
+        false,
+        memberPasswords,
+      );
       setAuthStatus(browserStatus);
     },
     [refreshAuthStatus],
@@ -1295,6 +1310,7 @@ export function useGardenStore() {
     async (
       initialPassword: string,
       overwriteExisting = false,
+      memberPasswords?: Record<string, string>,
     ): Promise<{createdCount: number; updatedCount: number; skippedCount: number}> => {
       if (userRoleRef.current !== 'admin' || !localUserRef.current) {
         throw new Error(
@@ -1306,6 +1322,7 @@ export function useGardenStore() {
           localUserRef.current,
           initialPassword,
           overwriteExisting,
+          memberPasswords,
         );
         await fetchLocalAccounts();
         await fetchStudentGroups();
@@ -1322,7 +1339,11 @@ export function useGardenStore() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({initialPassword, overwriteExisting}),
+        body: JSON.stringify({
+          initialPassword,
+          overwriteExisting,
+          ...(memberPasswords ? {memberPasswords} : {}),
+        }),
       });
       const ct = res.headers.get('content-type') || '';
       const data = ct.includes('application/json')
@@ -1338,7 +1359,12 @@ export function useGardenStore() {
       }
       try {
         if (localUserRef.current) {
-          await provisionBrowserMembers(localUserRef.current, initialPassword, overwriteExisting);
+          await provisionBrowserMembers(
+            localUserRef.current,
+            initialPassword,
+            overwriteExisting,
+            memberPasswords,
+          );
         }
       } catch {
         // ignore browser mirror errors

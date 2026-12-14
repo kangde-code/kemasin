@@ -20,7 +20,10 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {OFFICIAL_IRMA_MEMBERS} from '../lib/memberRoster';
+import {
+  OFFICIAL_IRMA_MEMBERS,
+  parseBatchMemberPasswordsInput,
+} from '../lib/memberRoster';
 import {getIndonesianDayName} from '../lib/notifications';
 import {
   ALL_USER_ROLES,
@@ -70,6 +73,7 @@ interface RbacAccessModalProps {
   onProvisionMemberAccounts?: (
     initialPassword: string,
     overwriteExisting?: boolean,
+    memberPasswords?: Record<string, string>,
   ) => Promise<{createdCount: number; updatedCount: number; skippedCount: number}>;
   onAssignStudentGroup: (key: string, groupId: GardenGroup) => Promise<void>;
   onRefreshAuditLogs: () => Promise<void>;
@@ -253,13 +257,26 @@ export const RbacAccessModal: React.FC<RbacAccessModalProps> = ({
     }
   };
 
+  const parsedBatchProvision = useMemo(
+    () => parseBatchMemberPasswordsInput(batchPassword, {allowEmpty: false}),
+    [batchPassword],
+  );
+
   const handleProvisionBatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onProvisionMemberAccounts) return;
     setFeedback(null);
+    if (!parsedBatchProvision.valid) {
+      setFeedback({type: 'err', text: parsedBatchProvision.error});
+      return;
+    }
     setProvisioningBatch(true);
     try {
-      const result = await onProvisionMemberAccounts(batchPassword, batchOverwrite);
+      const result = await onProvisionMemberAccounts(
+        parsedBatchProvision.mode === 'single' ? parsedBatchProvision.sharedPassword : '',
+        batchOverwrite,
+        parsedBatchProvision.mode === 'comma' ? parsedBatchProvision.memberPasswords : undefined,
+      );
       setFeedback({
         type: 'ok',
         text: `Aktivasi 21 akun anggota piket selesai: ${result.createdCount} dibuat, ${result.updatedCount} diperbarui, ${result.skippedCount} sudah aktif dilewati.`,
@@ -807,18 +824,28 @@ export const RbacAccessModal: React.FC<RbacAccessModalProps> = ({
                         className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
                       >
                         <label className="sm:col-span-5 text-xs font-medium text-slate-700">
-                          Password Awal Massal (Min. 6 karakter)
+                          Password Awal Massal (1 sama, atau 21 pisah koma)
                           <input
                             type="password"
                             required
-                            minLength={6}
-                            maxLength={128}
+                            maxLength={3500}
                             autoComplete="new-password"
-                            placeholder="Masukkan password awal seluruh anggota"
+                            placeholder="1 password atau 21 password pisah koma (,)"
                             value={batchPassword}
                             onChange={(e) => setBatchPassword(e.target.value)}
                             className="mt-1 w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs min-h-[38px]"
                           />
+                          {parsedBatchProvision.mode === 'comma' && (
+                            <span
+                              className={`block mt-1 text-[11px] ${
+                                parsedBatchProvision.valid ? 'text-emerald-800' : 'text-amber-800'
+                              }`}
+                            >
+                              {parsedBatchProvision.valid
+                                ? '21/21 password siswa valid sesuai urutan daftar.'
+                                : parsedBatchProvision.error}
+                            </span>
+                          )}
                         </label>
                         <label className="sm:col-span-4 inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-2">
                           <input
@@ -832,7 +859,7 @@ export const RbacAccessModal: React.FC<RbacAccessModalProps> = ({
                         <div className="sm:col-span-3 flex justify-end">
                           <button
                             type="submit"
-                            disabled={provisioningBatch || batchPassword.length < 6}
+                            disabled={provisioningBatch || !parsedBatchProvision.valid}
                             className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 min-h-[38px] whitespace-nowrap cursor-pointer"
                           >
                             <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />

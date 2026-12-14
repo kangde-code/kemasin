@@ -15,7 +15,10 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import {OFFICIAL_IRMA_MEMBERS} from '../lib/memberRoster';
+import {
+  OFFICIAL_IRMA_MEMBERS,
+  parseBatchMemberPasswordsInput,
+} from '../lib/memberRoster';
 import {ALL_USER_ROLES, ROLE_DEFINITIONS} from '../lib/rbac';
 import type {AuthStatus, GardenMetadata, PicketDay, UserRole} from '../types/garden';
 import {LoginInstallCard} from './PWAInstallButton';
@@ -29,6 +32,7 @@ interface LoginPageProps {
   onSetupInitialPasswords: (
     passwords: Record<UserRole, string>,
     membersPassword?: string,
+    memberPasswords?: Record<string, string>,
   ) => Promise<void>;
   onRestoreFromBackup?: (backup: unknown) => Promise<number>;
 }
@@ -102,6 +106,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     });
   }, [memberDayFilter, memberSearch]);
 
+  const parsedMembersBatch = useMemo(
+    () => parseBatchMemberPasswordsInput(membersPassword, {allowEmpty: true}),
+    [membersPassword],
+  );
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
@@ -128,17 +137,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         return;
       }
     }
-    if (membersPassword.length > 0 && membersPassword.length < 6) {
-      setLocalError(
-        'Password khusus 21 akun anggota siswa minimal 6 karakter (atau kosongkan untuk samakan dengan password Siswa).',
-      );
+    if (!parsedMembersBatch.valid) {
+      setLocalError(parsedMembersBatch.error);
       return;
     }
     setSubmitting(true);
     try {
       await onSetupInitialPasswords(
         setupPasswords,
-        membersPassword.length >= 6 ? membersPassword : undefined,
+        parsedMembersBatch.mode === 'single' ? parsedMembersBatch.sharedPassword : undefined,
+        parsedMembersBatch.mode === 'comma' ? parsedMembersBatch.memberPasswords : undefined,
       );
       setSetupDoneNotice(
         `5 akun peran utama dan seluruh ${OFFICIAL_IRMA_MEMBERS.length} akun anggota siswa (Senin–Jumat) berhasil disimpan di database! Silakan login memakai username masing-masing.`,
@@ -300,27 +308,47 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
 
               {showSetupRoster && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 max-h-44 overflow-y-auto">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 max-h-48 overflow-y-auto">
                   <div className="text-[11px] font-semibold text-emerald-950 mb-2">
-                    Daftar {OFFICIAL_IRMA_MEMBERS.length} Akun Anggota Siswa (Senin–Jumat)
+                    Urutan {OFFICIAL_IRMA_MEMBERS.length} Akun Anggota Siswa (1–{OFFICIAL_IRMA_MEMBERS.length}, Senin–Jumat)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-                    {OFFICIAL_IRMA_MEMBERS.map((m) => (
-                      <div
-                        key={m.username}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-emerald-100 bg-white px-2.5 py-1.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-900 truncate">{m.displayName}</div>
-                          <div className="text-[10px] text-slate-500">
-                            {m.picketDay} · {m.className}
+                    {OFFICIAL_IRMA_MEMBERS.map((m, idx) => {
+                      const slotVal =
+                        parsedMembersBatch.mode === 'comma' ? parsedMembersBatch.slots[idx] : undefined;
+                      const slotOk = typeof slotVal === 'string' && slotVal.length >= 6 && slotVal.length <= 128;
+                      return (
+                        <div
+                          key={m.username}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-emerald-100 bg-white px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 truncate">
+                              {idx + 1}. {m.displayName}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {m.picketDay} · {m.className}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {parsedMembersBatch.mode === 'comma' && (
+                              <span
+                                className={`font-mono text-[10px] rounded px-1.5 py-0.5 font-semibold ${
+                                  slotOk
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                #{idx + 1}
+                              </span>
+                            )}
+                            <span className="font-mono text-[10px] rounded bg-slate-100 px-1.5 py-0.5 text-slate-800">
+                              {m.username}
+                            </span>
                           </div>
                         </div>
-                        <span className="font-mono text-[10px] rounded bg-slate-100 px-1.5 py-0.5 text-slate-800 shrink-0">
-                          {m.username}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -357,23 +385,41 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   );
                 })}
 
-                <label className="block rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="block rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 text-xs sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <span className="font-semibold text-emerald-950">
-                      Password 21 Anggota Siswa
+                      Password {OFFICIAL_IRMA_MEMBERS.length} Anggota Siswa
                     </span>
-                    <span className="text-[10px] font-medium text-emerald-800">Opsional</span>
+                    <span className="text-[10px] font-medium text-emerald-800">
+                      {parsedMembersBatch.mode === 'comma'
+                        ? `Pemisah koma: ${parsedMembersBatch.slots.filter((s) => s.length >= 6).length}/${OFFICIAL_IRMA_MEMBERS.length} siap`
+                        : 'Opsional · 1 password atau 21 pisah koma (,)'}
+                    </span>
                   </div>
                   <input
                     type={showSetupPasswords ? 'text' : 'password'}
-                    minLength={6}
-                    maxLength={128}
+                    maxLength={3500}
                     autoComplete="new-password"
-                    placeholder="Kosongkan = samakan dengan password Siswa"
+                    placeholder="Kosongkan = samakan Siswa, atau isi 21 password pisah koma (pw1, pw2, ...)"
                     value={membersPassword}
                     onChange={(e) => setMembersPassword(e.target.value)}
                     className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-700 focus:outline-none min-h-[38px]"
                   />
+                  <p
+                    className={`mt-1.5 text-[11px] leading-relaxed ${
+                      parsedMembersBatch.mode === 'comma'
+                        ? parsedMembersBatch.valid
+                          ? 'text-emerald-800 font-medium'
+                          : 'text-amber-800 font-medium'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {parsedMembersBatch.mode === 'comma'
+                      ? parsedMembersBatch.valid
+                        ? `21/21 password siswa berbeda siap disimpan sesuai urutan daftar 1–${OFFICIAL_IRMA_MEMBERS.length}.`
+                        : parsedMembersBatch.error
+                      : `Kosongkan = samakan dengan password Siswa. Untuk password berbeda tiap akun, pisahkan tepat ${OFFICIAL_IRMA_MEMBERS.length} password dengan koma (,).`}
+                  </p>
                 </label>
               </div>
 

@@ -438,6 +438,7 @@ export async function setupBrowserInitialPasswords(
   passwords: Record<UserRole, string>,
   membersPassword?: string,
   allowOverwrite = false,
+  memberPasswords?: Record<string, string>,
 ): Promise<AuthStatus> {
   const existing = loadAccountsMap();
   if (!allowOverwrite && Object.keys(existing).length > 0) {
@@ -454,11 +455,24 @@ export async function setupBrowserInitialPasswords(
     }
   }
 
+  if (memberPasswords) {
+    for (let i = 0; i < OFFICIAL_IRMA_MEMBERS.length; i++) {
+      const m = OFFICIAL_IRMA_MEMBERS[i];
+      const mpw = memberPasswords[m.username];
+      if (typeof mpw !== 'string' || mpw.length < 6 || mpw.length > 128) {
+        throw new Error(
+          `Password siswa ke-${i + 1} (${m.displayName}) wajib minimal 6 karakter (maksimal 128 karakter).`,
+        );
+      }
+    }
+  }
+
   const customMembersPassword =
     typeof membersPassword === 'string' && membersPassword.length > 0
       ? membersPassword
       : undefined;
   if (
+    !memberPasswords &&
     customMembersPassword !== undefined &&
     (customMembersPassword.length < 6 || customMembersPassword.length > 128)
   ) {
@@ -467,8 +481,9 @@ export async function setupBrowserInitialPasswords(
     );
   }
 
-  const membersPw = customMembersPassword ?? passwords.siswa;
-  const membersHash = await hashPasswordPBKDF2(membersPw);
+  const sharedMembersHash = memberPasswords
+    ? null
+    : await hashPasswordPBKDF2(customMembersPassword ?? passwords.siswa);
   const groupsMap = loadGroupsMap();
   const accounts: Record<string, BrowserAccountRecord> = {};
   const nowIso = new Date().toISOString();
@@ -493,6 +508,9 @@ export async function setupBrowserInitialPasswords(
 
   for (const member of OFFICIAL_IRMA_MEMBERS) {
     const resolvedGroup = normalizeGardenGroup(groupsMap[member.username] || member.groupId);
+    const pwHash = memberPasswords
+      ? await hashPasswordPBKDF2(memberPasswords[member.username])
+      : sharedMembersHash!;
     accounts[member.username] = {
       uid: `local-${member.username}`,
       username: member.username,
@@ -500,7 +518,7 @@ export async function setupBrowserInitialPasswords(
       role: 'siswa',
       jabatan: member.jabatan,
       groupId: resolvedGroup,
-      passwordHash: membersHash,
+      passwordHash: pwHash,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -751,18 +769,29 @@ export async function provisionBrowserMembers(
   actor: LocalAuthUser,
   initialPassword: string,
   overwriteExisting = false,
+  memberPasswords?: Record<string, string>,
 ): Promise<{createdCount: number; updatedCount: number; skippedCount: number}> {
   if (actor.role !== 'admin') {
     throw new Error('Hanya Admin Sistem yang dapat mengaktivasi akun seluruh anggota piket.');
   }
-  if (initialPassword.length < 6 || initialPassword.length > 128) {
+  if (memberPasswords) {
+    for (let i = 0; i < OFFICIAL_IRMA_MEMBERS.length; i++) {
+      const m = OFFICIAL_IRMA_MEMBERS[i];
+      const mpw = memberPasswords[m.username];
+      if (typeof mpw !== 'string' || mpw.length < 6 || mpw.length > 128) {
+        throw new Error(
+          `Password siswa ke-${i + 1} (${m.displayName}) wajib minimal 6 karakter (maksimal 128 karakter).`,
+        );
+      }
+    }
+  } else if (initialPassword.length < 6 || initialPassword.length > 128) {
     throw new Error('Password awal massal wajib minimal 6 karakter (maksimal 128 karakter).');
   }
 
   const accounts = loadAccountsMap();
   const groupsMap = loadGroupsMap();
   const nowIso = new Date().toISOString();
-  const passwordHash = await hashPasswordPBKDF2(initialPassword);
+  const sharedHash = memberPasswords ? null : await hashPasswordPBKDF2(initialPassword);
   let createdCount = 0;
   let updatedCount = 0;
   let skippedCount = 0;
@@ -774,6 +803,9 @@ export async function provisionBrowserMembers(
       skippedCount += 1;
       continue;
     }
+    const passwordHash = memberPasswords
+      ? await hashPasswordPBKDF2(memberPasswords[member.username])
+      : sharedHash!;
     accounts[member.username] = {
       uid: existing?.uid || `local-${member.username}`,
       username: member.username,
